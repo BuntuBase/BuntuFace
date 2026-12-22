@@ -1,0 +1,22 @@
+[package]
+name = "buntuface-train"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["cpu"]
+cpu = ["burn/flex"]
+libtorch = ["burn/tch"]
+cuda = ["burn/cuda", "burn/fusion"]
+
+[dependencies]
+buntuface-model = { path = "../model" }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "autodiff", "optim"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+heed = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rand = "0.9"
+rayon = "1"
+rmp-serde = "1"
+rmpv = "1"
