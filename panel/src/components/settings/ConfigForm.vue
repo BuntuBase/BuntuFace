@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field"
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, errorMessage } from "@/lib/api"
 import { dateTime } from "@/lib/format"
@@ -90,7 +91,7 @@ async function reset(f: SettingField) {
 }
 
 function defaultLabel(f: SettingField) {
-  const v = f.default === "" ? "kosong" : f.default
+  const v = f.default === "" ? "kosong" : f.kind === "bool" ? (f.default === "true" ? "aktif" : "mati") : f.default
   return f.default_source === "env" ? `${v} (dari env ${f.env})` : v
 }
 </script>
@@ -104,7 +105,7 @@ function defaultLabel(f: SettingField) {
       <CardHeader>
         <CardTitle>{{ g.name }}</CardTitle>
         <CardDescription v-if="g.name === 'Pencocokan wajah'">
-          Uji dulu dengan foto orang yang sama dan orang berbeda, lalu pilih ambang di antara kedua skor itu.
+          Foto dicari wajahnya, diluruskan, lalu dibandingkan. Uji dengan foto orang yang sama dan orang berbeda, lalu pilih ambang di antara kedua skor itu.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -128,6 +129,14 @@ function defaultLabel(f: SettingField) {
               </FieldContent>
               <div class="flex items-center gap-2">
                 <TimezonePicker v-if="f.kind === 'timezone'" :id="`set-${f.key}`" v-model="draft[f.key]!" />
+                <div v-else-if="f.kind === 'bool'" class="flex h-9 w-full items-center sm:w-72">
+                  <Switch
+                    :id="`set-${f.key}`"
+                    :model-value="draft[f.key] === 'true'"
+                    @update:model-value="(v: boolean) => (draft[f.key] = v ? 'true' : 'false')"
+                  />
+                  <span class="text-muted-foreground ml-3 text-sm">{{ draft[f.key] === "true" ? "Aktif" : "Mati" }}</span>
+                </div>
                 <InputGroup v-else class="w-full sm:w-72">
                   <InputGroupInput
                     :id="`set-${f.key}`"

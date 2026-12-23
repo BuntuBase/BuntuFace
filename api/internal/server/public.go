@@ -254,23 +254,49 @@ func decodeJSONAny(w http.ResponseWriter, r *http.Request, v any, limit int64) e
 	return decodeJSON(w, r, v, limit)
 }
 
-func (s *Server) embed(w http.ResponseWriter, r *http.Request, data []byte) ([]float32, bool) {
-	pixels, err := inference.Preprocess(data)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "bad_image", err.Error())
-		return nil, false
+// faceInfo adalah ringkasan hasil deteksi wajah untuk respons API.
+type faceInfo struct {
+	Detected   bool        `json:"detected"`
+	Aligned    bool        `json:"aligned"`
+	FacesFound int         `json:"faces_found"`
+	Box        *[4]float32 `json:"box,omitempty"`
+	Score      *float32    `json:"score,omitempty"`
+}
+
+func toFaceInfo(r *inference.Result) faceInfo {
+	fi := faceInfo{Aligned: r.Aligned, FacesFound: r.FacesFound}
+	if r.Face != nil {
+		box, score := r.Face.Box, r.Face.Score
+		fi.Detected, fi.Box, fi.Score = true, &box, &score
 	}
-	vec, err := s.engine.Embed(r.Context(), pixels)
-	if err != nil {
-		if r.Context().Err() != nil {
-			writeError(w, 499, "canceled", "request dibatalkan klien")
-			return nil, false
-		}
+	return fi
+}
+
+func (s *Server) inferenceOptions() inference.Options {
+	rt := s.rt()
+	return inference.Options{Detect: rt.FaceDetection, MinScore: rt.FaceMinScore, Flip: rt.FlipAugmentation}
+}
+
+// embed memproses satu gambar. field dipakai di pesan error supaya klien tahu gambar mana yang bermasalah.
+func (s *Server) embed(w http.ResponseWriter, r *http.Request, field string, data []byte) (*inference.Result, bool) {
+	res, err := s.engine.EmbedImage(r.Context(), data, s.inferenceOptions())
+	switch {
+	case err == nil:
+		return res, true
+	case errors.Is(err, inference.ErrNoFace):
+		writeError(w, http.StatusUnprocessableEntity, "no_face",
+			fmt.Sprintf("wajah tidak ditemukan di %s; pastikan wajah terlihat jelas, menghadap kamera, dan cukup terang", field))
+	case errors.Is(err, inference.ErrBadImage):
+		writeError(w, http.StatusUnprocessableEntity, "bad_image", fmt.Sprintf("%s: %v", field, err))
+	case r.Context().Err() != nil:
+		writeError(w, 499, "canceled", "request dibatalkan klien")
+	case strings.HasPrefix(err.Error(), "ukuran gambar"):
+		writeError(w, http.StatusUnprocessableEntity, "bad_image", fmt.Sprintf("%s: %v", field, err))
+	default:
 		slog.Error("inferensi", "err", err)
 		writeError(w, http.StatusInternalServerError, "inference_failed", "inferensi gagal")
-		return nil, false
 	}
-	return vec, true
+	return nil, false
 }
 
 func (s *Server) handleEmbed(w http.ResponseWriter, r *http.Request, key *store.APIKey) {
@@ -280,13 +306,14 @@ func (s *Server) handleEmbed(w http.ResponseWriter, r *http.Request, key *store.
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	vec, ok := s.embed(w, r, images["image"])
+	res, ok := s.embed(w, r, "image", images["image"])
 	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"embedding":  vec,
-		"dim":        len(vec),
+		"embedding":  res.Embedding,
+		"dim":        len(res.Embedding),
+		"face":       toFaceInfo(res),
 		"latency_ms": time.Since(start).Milliseconds(),
 	})
 }
@@ -299,25 +326,182 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request, key *stor
 		return
 	}
 	vecs := map[string][]float32{}
+	faces := map[string]any{}
 	for _, f := range []string{"image_a", "image_b"} {
 		if v, ok := embeddings[f]; ok {
 			vecs[f] = v
 			continue
 		}
-		v, ok := s.embed(w, r, images[f])
+		res, ok := s.embed(w, r, f, images[f])
 		if !ok {
 			return
 		}
-		vecs[f] = v
+		vecs[f] = res.Embedding
+		faces[strings.Replace(f, "image", "face", 1)] = toFaceInfo(res)
 	}
 	sim := inference.Similarity(vecs["image_a"], vecs["image_b"])
 	threshold := s.rt().MatchThreshold
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"similarity": sim,
 		"match":      sim >= threshold,
 		"threshold":  threshold,
 		"latency_ms": time.Since(start).Milliseconds(),
+	}
+	for k, v := range faces {
+		out[k] = v
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+const (
+	enrollMin = 1
+	enrollMax = 5
+)
+
+// handleEnroll membuat satu embedding dari beberapa foto orang yang sama (rata-rata),
+// untuk disimpan klien dan dipakai sebagai embedding_a di /v1/compare.
+func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request, key *store.APIKey) {
+	start := time.Now()
+	images, err := s.readImageList(w, r, "images", enrollMax)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if len(images) < enrollMin {
+		writeError(w, http.StatusBadRequest, "bad_request", "kirim 1 sampai 5 foto di field images (disarankan 3 sampai 5)")
+		return
+	}
+	vecs := make([][]float32, len(images))
+	faces := make([]faceInfo, len(images))
+	for i, data := range images {
+		res, ok := s.embed(w, r, fmt.Sprintf("images[%d]", i), data)
+		if !ok {
+			return
+		}
+		vecs[i], faces[i] = res.Embedding, toFaceInfo(res)
+	}
+	// consistency: kemiripan tiap foto dengan rata-rata foto lainnya.
+	// Foto dianggap tidak cocok kalau tidak mirip (di bawah ambang) dengan satu pun
+	// foto lain; pendaftaran lalu ditolak supaya embedding tidak tercampur orang lain.
+	threshold := s.rt().MatchThreshold
+	consistency := make([]float32, len(vecs))
+	var outliers []int
+	for i := range vecs {
+		if len(vecs) == 1 {
+			consistency[i] = 1
+			continue
+		}
+		others := make([][]float32, 0, len(vecs)-1)
+		best := float32(-1)
+		for j := range vecs {
+			if j != i {
+				others = append(others, vecs[j])
+				best = max(best, inference.Similarity(vecs[i], vecs[j]))
+			}
+		}
+		consistency[i] = inference.Similarity(vecs[i], inference.Mean(others))
+		if best < threshold {
+			outliers = append(outliers, i)
+		}
+	}
+	if len(outliers) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": apiError{
+				Code:    "inconsistent_photos",
+				Message: fmt.Sprintf("foto %v tidak mirip dengan foto lain (di bawah ambang %.2f); pastikan semua foto orang yang sama, lalu ganti foto itu", outliers, threshold),
+			},
+			"consistency": consistency,
+			"outliers":    outliers,
+			"faces":       faces,
+		})
+		if rec, ok := w.(*statusRecorder); ok {
+			rec.errMsg = "inconsistent_photos"
+		}
+		return
+	}
+	mean := inference.Mean(vecs)
+	var warnings []string
+	if len(images) < 3 {
+		warnings = append(warnings, "gunakan 3 sampai 5 foto supaya embedding lebih stabil")
+	}
+	for i, f := range faces {
+		if f.FacesFound > 1 {
+			warnings = append(warnings, fmt.Sprintf("foto %d berisi %d wajah; yang dipakai wajah terbesar", i, f.FacesFound))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"embedding":   mean,
+		"dim":         len(mean),
+		"images":      len(images),
+		"consistency": consistency,
+		"warnings":    nonNilStr(warnings),
+		"faces":       faces,
+		"latency_ms":  time.Since(start).Milliseconds(),
 	})
+}
+
+func nonNilStr(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// readImageList membaca beberapa gambar dari field berulang (multipart) atau array base64 (JSON).
+func (s *Server) readImageList(w http.ResponseWriter, r *http.Request, field string, maxN int) ([][]byte, error) {
+	rt := s.rt()
+	limit := rt.MaxUploadBytes()*int64(maxN) + 1<<20
+	var out [][]byte
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		if err := r.ParseMultipartForm(limit); err != nil {
+			return nil, fmt.Errorf("form tidak valid atau terlalu besar (maks %d MB per gambar)", rt.MaxUploadMB)
+		}
+		defer r.MultipartForm.RemoveAll()
+		files := r.MultipartForm.File[field]
+		if len(files) > maxN {
+			return nil, fmt.Errorf("maksimal %d foto", maxN)
+		}
+		for i, fh := range files {
+			if fh.Size > rt.MaxUploadBytes() {
+				return nil, fmt.Errorf("foto %d melebihi %d MB", i, rt.MaxUploadMB)
+			}
+			f, err := fh.Open()
+			if err != nil {
+				return nil, err
+			}
+			data, err := io.ReadAll(f)
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, data)
+		}
+		return out, nil
+	}
+	var body struct {
+		Images []string `json:"images"`
+	}
+	if err := decodeJSONAny(w, r, &body, limit*4/3+1<<20); err != nil {
+		return nil, err
+	}
+	if len(body.Images) > maxN {
+		return nil, fmt.Errorf("maksimal %d foto", maxN)
+	}
+	for i, str := range body.Images {
+		if j := strings.Index(str, ","); strings.HasPrefix(str, "data:") && j > 0 {
+			str = str[j+1:]
+		}
+		data, err := base64.StdEncoding.DecodeString(str)
+		if err != nil {
+			return nil, fmt.Errorf("foto %d bukan base64 yang valid", i)
+		}
+		if int64(len(data)) > rt.MaxUploadBytes() {
+			return nil, fmt.Errorf("foto %d melebihi %d MB", i, rt.MaxUploadMB)
+		}
+		out = append(out, data)
+	}
+	return out, nil
 }
 
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request, key *store.APIKey) {

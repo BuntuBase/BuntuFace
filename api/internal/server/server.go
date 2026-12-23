@@ -64,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	// API publik, dilindungi API key, rate limit, dan kuota.
 	mux.Handle("POST /v1/embed", s.withAPIKey("embed", true, s.handleEmbed))
 	mux.Handle("POST /v1/compare", s.withAPIKey("compare", true, s.handleCompare))
+	mux.Handle("POST /v1/enroll", s.withAPIKey("enroll", true, s.handleEnroll))
 	mux.Handle("GET /v1/usage", s.withAPIKey("usage", false, s.handleUsage))
 
 	// API admin.

@@ -16,7 +16,7 @@ Model: MobileFaceNet (sekitar 1 juta parameter) dengan loss ArcFace. Deteksi waj
 | Output ONNX dibanding PyTorch | Sama (selisih sekitar 1e-7) |
 | Model ONNX dimuat dengan `tract` (Rust) | Jalan |
 | Training di GPU | **Belum dicoba** |
-| Akurasi pada wajah asli | **Belum diukur** |
+| Akurasi pada wajah asli | Diukur awal pada 25 foto publik, lihat [Akurasi](#akurasi) |
 
 ## Lisensi data
 
@@ -79,7 +79,7 @@ Buka http://localhost:8080 dan masuk dengan `ADMIN_EMAIL` / `ADMIN_PASSWORD`. Ad
 docker compose logs api | grep "admin pertama"
 ```
 
-Model `models/buntuface.onnx` ikut dimasukkan ke image API saat build. Di `docker-compose.yml` folder `models/` juga di-mount read-only, jadi model bisa diganti dengan menimpa file itu lalu `docker compose restart api` tanpa build ulang. Model harus punya input `[1, 3, 112, 112]` dan output `[1, D]`; server menolak start kalau bentuknya lain.
+Model `models/buntuface.onnx` dan detektor wajah `models/face_detection_yunet_2023mar.onnx` ikut dimasukkan ke image API saat build (sumber dan lisensi di `models/NOTICE.md`). Di `docker-compose.yml` folder `models/` juga di-mount read-only, jadi model bisa diganti dengan menimpa file itu lalu `docker compose restart api` tanpa build ulang. Model harus punya input `[1, 3, 112, 112]` dan output `[1, D]`; server menolak start kalau bentuknya lain.
 
 ### Deploy di Dokploy
 
@@ -109,6 +109,7 @@ Semua endpoint `/v1` butuh API key di header `X-API-Key` (atau `Authorization: B
 |---|---|---|
 | `POST /v1/embed` | `image` (multipart) atau JSON `{"image": "<base64>"}` → `embedding` 128 angka | 1 unit |
 | `POST /v1/compare` | `image_a`, `image_b` (multipart), atau JSON dengan `image_*` / `embedding_*` → `similarity`, `match` | 1 unit |
+| `POST /v1/enroll` | 1 sampai 5 foto orang yang sama di field `images` (multipart berulang) atau JSON `{"images": [...]}` → satu `embedding` rata-rata | 1 unit |
 | `GET /v1/usage` | Sisa kuota key sendiri | gratis |
 
 ```sh
@@ -116,9 +117,18 @@ curl -X POST http://localhost:8080/v1/embed -H "X-API-Key: bf_xxx" -F image=@waj
 curl -X POST http://localhost:8080/v1/compare -H "X-API-Key: bf_xxx" -F image_a=@daftar.jpg -F image_b=@absen.jpg
 ```
 
-Gambar harus wajah yang **sudah dipotong dan diluruskan** (model belum punya deteksi wajah). Gambar JPEG/PNG/WebP diubah ke 112×112 RGB dengan normalisasi yang sama seperti training. Embedding dari API sudah dicek sama dengan onnxruntime Python (selisih sekitar 1e-8).
+Foto biasa (JPEG/PNG/WebP) bisa langsung dikirim. Sebelum masuk model, API:
 
-Error selalu berbentuk `{"error": {"code": "...", "message": "..."}}`: `401 missing_api_key/invalid_api_key`, `403 key_disabled/key_expired`, `422 bad_image`, `429 rate_limited` (dengan `Retry-After`), `429 quota_exceeded`. Contoh lengkap ada di menu **Dokumentasi API** di panel.
+1. memutar foto sesuai tag EXIF (foto kamera HP),
+2. mencari wajah dengan detektor YuNet dan mengambil wajah terbesar,
+3. meluruskan wajah ke posisi 5 titik standar ArcFace 112×112 (posisi mata, hidung, dan mulut sama seperti data training),
+4. menghitung embedding foto asli dan versi cerminnya, lalu merata-ratakannya.
+
+Respons `/v1/embed` dan `/v1/compare` menyertakan `face` (`detected`, `faces_found`, `box`, `score`). Foto tanpa wajah ditolak dengan `422 no_face`. Foto 112×112 yang tidak terdeteksi wajahnya dianggap sudah dipotong klien. Langkah 2 sampai 4 bisa dimatikan di panel.
+
+Untuk absensi, daftarkan tiap orang dengan `/v1/enroll` memakai 3 sampai 5 foto, simpan `embedding` hasilnya, lalu saat absen kirim `embedding_a` (tersimpan) dan `image_b` (foto baru) ke `/v1/compare`. Kalau ada foto pendaftaran yang tidak mirip dengan foto lain, pendaftaran ditolak dengan `422 inconsistent_photos` supaya embedding tidak tercampur orang lain.
+
+Error selalu berbentuk `{"error": {"code": "...", "message": "..."}}`: `401 missing_api_key/invalid_api_key`, `403 key_disabled/key_expired`, `422 bad_image`, `422 no_face`, `422 inconsistent_photos`, `429 rate_limited` (dengan `Retry-After`), `429 quota_exceeded`. Contoh lengkap ada di menu **Dokumentasi API** di panel.
 
 ### Rate limit dan kuota
 
@@ -144,7 +154,10 @@ Hampir semua pengaturan diubah dari panel, di **Pengaturan > Konfigurasi**. Peru
 
 | Pengaturan | Bawaan | Catatan |
 |---|---|---|
-| Ambang kecocokan | `0.5` | Batas `match` di `/v1/compare`. **Belum dikalibrasi** pada wajah asli; uji dengan foto orang yang sama dan orang berbeda, lalu pilih nilai di antara kedua skor |
+| Ambang kecocokan | `0.4` | Batas `match` di `/v1/compare` dan batas foto tidak konsisten di `/v1/enroll`. Lihat bagian [Akurasi](#akurasi) |
+| Deteksi dan luruskan wajah | aktif | Matikan hanya kalau klien sudah mengirim wajah 112×112 yang diluruskan |
+| Keyakinan deteksi minimal | `0.6` | Skor minimal detektor agar area dianggap wajah |
+| Rata-rata dengan foto cermin | aktif | Skor lebih stabil, inferensi dua kali |
 | Rate limit dan kuota awal | `60`/menit, `10000`/bulan | Hanya untuk key yang baru dibuat |
 | Ukuran gambar maksimal | `5` MB | Per gambar, maksimal 20 MB |
 | Batas percobaan login | `10`/menit | Per IP |
@@ -165,6 +178,27 @@ Yang tetap di environment, karena dibutuhkan sebelum API bisa membaca database:
 | `PANEL_PORT` | Tidak | Port host untuk `docker-compose.yml`; tidak dipakai di Dokploy |
 
 Port database dan API tidak dibuka ke host; semuanya lewat nginx di port `PANEL_PORT`. Pasang HTTPS di reverse proxy depan (misalnya Caddy atau Traefik) sebelum dibuka ke internet.
+
+### Akurasi
+
+Diukur dengan `api/cmd/evalpairs` pada 25 foto publik dari 9 orang (dataset uji [deepface](https://github.com/serengil/deepface/tree/master/tests/unit/dataset), foto tidak dipotong), 38 pasangan orang sama dan 262 pasangan orang beda:
+
+| Pemrosesan | Skor orang sama | Skor orang beda | AUC |
+|---|---|---|---|
+| Foto langsung di-resize ke 112×112 (versi lama) | 0,36 ± 0,16 | 0,31 ± 0,14 | 0,60 |
+| Deteksi + pelurusan | 0,64 ± 0,09 | 0,05 ± 0,10 | 1,00 |
+| Deteksi + pelurusan + cermin | 0,66 ± 0,09 | 0,05 ± 0,10 | 1,00 |
+
+Dengan deteksi, pelurusan, dan cermin, ambang 0,35 sampai 0,5 memisahkan kedua kelompok (skor orang sama terendah 0,37, orang beda tertinggi 0,31). Pendaftaran 3 foto menaikkan skor orang yang sama dari 0,57 (1 foto) menjadi 0,74, sementara skor orang lain tetap sekitar 0,07. Ambang bawaan 0,4 dipilih supaya salah terima tetap nol dengan sedikit ruang.
+
+Data uji ini kecil dan fotonya berkualitas baik. Sebelum dipakai untuk absensi, ukur ulang dengan foto dari kamera dan kondisi cahaya yang sebenarnya:
+
+```sh
+cd api
+go run ./cmd/evalpairs -dir /path/foto -pairs pairs.csv -ort /path/libonnxruntime.so
+```
+
+`pairs.csv` berisi kolom `file_x,file_y,Decision` (`Yes` untuk orang sama, `No` untuk beda). Hasilnya berupa skor rata-rata, AUC, dan tabel salah tolak/salah terima untuk beberapa ambang.
 
 ### Pengembangan
 

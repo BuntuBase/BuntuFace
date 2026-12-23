@@ -129,7 +129,7 @@ export interface SettingField {
   group: string
   label: string
   description: string
-  kind: "float" | "int" | "timezone" | "list"
+  kind: "float" | "int" | "timezone" | "list" | "bool"
   min: number
   max: number
   step?: number

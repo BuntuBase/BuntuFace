@@ -20,6 +20,9 @@ import (
 // Values adalah pengaturan yang sedang berlaku.
 type Values struct {
 	MatchThreshold      float32
+	FaceDetection       bool
+	FaceMinScore        float32
+	FlipAugmentation    bool
 	MaxUploadMB         int
 	DefaultRateLimit    int
 	DefaultMonthlyQuota int64
@@ -42,6 +45,7 @@ const (
 	KindInt      Kind = "int"
 	KindTimezone Kind = "timezone"
 	KindList     Kind = "list"
+	KindBool     Kind = "bool"
 )
 
 // Def mendefinisikan satu pengaturan.
@@ -65,8 +69,26 @@ var Defs = []Def{
 	{
 		Key: "match_threshold", Env: "MATCH_THRESHOLD", Group: "Pencocokan wajah", Label: "Ambang kecocokan",
 		Description: "Nilai similarity minimal agar /v1/compare menjawab match = true. Rentang -1 sampai 1.",
-		Kind:        KindFloat, Min: -1, Max: 1, Step: 0.01, Builtin: "0.5",
+		Kind:        KindFloat, Min: -1, Max: 1, Step: 0.01, Builtin: "0.4",
 		apply: func(v *Values, raw string) { f, _ := strconv.ParseFloat(raw, 32); v.MatchThreshold = float32(f) },
+	},
+	{
+		Key: "face_detection", Env: "FACE_DETECTION", Group: "Pencocokan wajah", Label: "Deteksi dan luruskan wajah",
+		Description: "Cari wajah di foto lalu luruskan posisi mata sebelum masuk model. Matikan hanya kalau klien sudah mengirim wajah 112x112 yang diluruskan.",
+		Kind:        KindBool, Builtin: "true",
+		apply: func(v *Values, raw string) { v.FaceDetection = raw == "true" },
+	},
+	{
+		Key: "face_min_score", Env: "FACE_MIN_SCORE", Group: "Pencocokan wajah", Label: "Keyakinan deteksi minimal",
+		Description: "Skor minimal detektor agar sebuah area dianggap wajah. Naikkan kalau benda lain sering terbaca sebagai wajah.",
+		Kind:        KindFloat, Min: 0.3, Max: 0.99, Step: 0.01, Builtin: "0.6",
+		apply: func(v *Values, raw string) { f, _ := strconv.ParseFloat(raw, 32); v.FaceMinScore = float32(f) },
+	},
+	{
+		Key: "flip_augmentation", Env: "FLIP_AUGMENTATION", Group: "Pencocokan wajah", Label: "Rata-rata dengan foto cermin",
+		Description: "Embedding foto asli dirata-rata dengan versi cerminnya. Skor lebih stabil, tetapi inferensi dua kali.",
+		Kind:        KindBool, Builtin: "true",
+		apply: func(v *Values, raw string) { v.FlipAugmentation = raw == "true" },
 	},
 	{
 		Key: "default_rate_limit_per_minute", Env: "DEFAULT_RATE_LIMIT_PER_MINUTE", Group: "API key baru", Label: "Rate limit awal",
@@ -176,6 +198,14 @@ func (d *Def) Normalize(raw string) (string, error) {
 			return "", fmt.Errorf("zona waktu %q tidak dikenal", raw)
 		}
 		return raw, nil
+	case KindBool:
+		switch strings.ToLower(raw) {
+		case "true", "1", "yes", "on":
+			return "true", nil
+		case "false", "0", "no", "off":
+			return "false", nil
+		}
+		return "", fmt.Errorf("%s harus true atau false", d.Label)
 	case KindList:
 		items := splitList(raw)
 		for _, it := range items {

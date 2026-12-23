@@ -2,5 +2,7 @@
 *
 !api/
 !models/buntuface.onnx
+!models/face_detection_yunet_2023mar.onnx
+api/cmd/evalpairs/
 api/**/*_test.go
 api/Dockerfile

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build dari root repo: docker build -f api/Dockerfile .
-# Model di models/buntuface.onnx ikut masuk image, jadi image bisa jalan tanpa volume.
+# Model pengenal wajah dan detektor wajah di models/ ikut masuk image, jadi image bisa jalan tanpa volume.
 
 # Versi onnxruntime harus cocok dengan header C di github.com/yalue/onnxruntime_go (lihat go.mod).
 ARG ORT_VERSION=1.31.0
@@ -30,7 +30,7 @@ RUN useradd --system --uid 10001 --no-create-home buntuface
 COPY --from=ort /ort/lib/libonnxruntime.so* /usr/local/lib/
 RUN ldconfig
 COPY --from=build /out/buntuface-api /usr/local/bin/buntuface-api
-COPY models/buntuface.onnx /models/buntuface.onnx
+COPY models/buntuface.onnx models/face_detection_yunet_2023mar.onnx /models/
 ENV ORT_LIB_PATH=/usr/local/lib/libonnxruntime.so \
     MODEL_PATH=/models/buntuface.onnx \
     ADDR=:8000

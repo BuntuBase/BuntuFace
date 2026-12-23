@@ -67,7 +67,7 @@ func TestUpdateResetAndOnChange(t *testing.T) {
 	if err := m.Reset(context.Background(), "match_threshold"); err != nil {
 		t.Fatal(err)
 	}
-	if m.Get().MatchThreshold != 0.5 || st.m["match_threshold"] != "" {
+	if m.Get().MatchThreshold != 0.4 || st.m["match_threshold"] != "" {
 		t.Fatalf("reset harus kembali ke bawaan, dapat %v", m.Get().MatchThreshold)
 	}
 }
@@ -79,7 +79,7 @@ func TestUpdateRejectsInvalidAtomically(t *testing.T) {
 	if err == nil {
 		t.Fatal("seharusnya ditolak")
 	}
-	if m.Get().MatchThreshold != 0.5 || len(st.m) != 0 {
+	if m.Get().MatchThreshold != 0.4 || len(st.m) != 0 {
 		t.Fatal("nilai lain tidak boleh tersimpan kalau ada yang tidak valid")
 	}
 }

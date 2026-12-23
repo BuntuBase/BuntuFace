@@ -485,6 +485,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			values[k] = t
 		case float64:
 			values[k] = strconv.FormatFloat(t, 'f', -1, 64)
+		case bool:
+			values[k] = strconv.FormatBool(t)
 		case nil:
 			values[k] = ""
 		default:

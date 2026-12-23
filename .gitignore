@@ -4,5 +4,6 @@ runs/
 *.pt
 *.onnx
 !models/buntuface.onnx
+!models/face_detection_yunet_2023mar.onnx
 .env
 node_modules/

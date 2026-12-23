@@ -16,9 +16,9 @@ server {
     real_ip_header X-Forwarded-For;
     real_ip_recursive on;
 
-    # Cukup untuk 2 gambar x ukuran maksimal di panel (20 MB) + overhead base64.
+    # Cukup untuk 5 foto /v1/enroll x ukuran maksimal di panel (20 MB) + overhead base64.
     # Batas sebenarnya per gambar diatur di panel dan diperiksa oleh API.
-    client_max_body_size 64m;
+    client_max_body_size 140m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy same-origin always;

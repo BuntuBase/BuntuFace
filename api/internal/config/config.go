@@ -12,11 +12,12 @@ import (
 )
 
 type Config struct {
-	Addr        string
-	DatabaseURL string
-	ModelPath   string
-	ORTLibPath  string
-	TrustProxy  bool
+	Addr         string
+	DatabaseURL  string
+	ModelPath    string
+	DetectorPath string
+	ORTLibPath   string
+	TrustProxy   bool
 
 	// JWTSecret boleh kosong; server lalu membuat secret sendiri dan menyimpannya di database.
 	JWTSecret     []byte
@@ -30,6 +31,7 @@ func Load() (*Config, error) {
 		Addr:          env("ADDR", ":8000"),
 		DatabaseURL:   env("DATABASE_URL", "postgres://buntuface:buntuface@localhost:5432/buntuface?sslmode=disable"),
 		ModelPath:     env("MODEL_PATH", "/models/buntuface.onnx"),
+		DetectorPath:  env("DETECTOR_PATH", "/models/face_detection_yunet_2023mar.onnx"),
 		ORTLibPath:    env("ORT_LIB_PATH", "/usr/local/lib/libonnxruntime.so"),
 		TrustProxy:    env("TRUST_PROXY", "false") == "true",
 		JWTTTL:        time.Duration(envInt("JWT_TTL_HOURS", 12)) * time.Hour,

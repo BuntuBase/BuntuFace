@@ -73,7 +73,7 @@ func run() error {
 	}
 	rt := sm.Get()
 
-	engine, err := inference.New(cfg.ORTLibPath, cfg.ModelPath, rt.InferenceWorkers, rt.IntraOpThreads)
+	engine, err := inference.New(cfg.ORTLibPath, cfg.ModelPath, cfg.DetectorPath, rt.InferenceWorkers, rt.IntraOpThreads)
 	if err != nil {
 		return err
 	}

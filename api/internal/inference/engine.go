@@ -31,20 +31,24 @@ type Info struct {
 	ORTVersion   string `json:"onnxruntime_version"`
 	Workers      int    `json:"workers"`
 	IntraThreads int    `json:"intra_op_threads"`
+	DetectorPath string `json:"detector_path"`
+	DetectorSHA  string `json:"detector_sha256"`
 }
 
 type Engine struct {
 	// mu dipegang (read) selama inferensi; Reconfigure memegang write lock
 	// saat mengganti sesi atau jumlah slot.
-	mu      sync.RWMutex
-	session *ort.DynamicAdvancedSession
-	sem     chan struct{}
-	dim     int
-	info    Info
+	mu       sync.RWMutex
+	session  *ort.DynamicAdvancedSession
+	detector *ort.DynamicAdvancedSession
+	sem      chan struct{}
+	dim      int
+	info     Info
 }
 
-// New memuat model. workers membatasi berapa inferensi yang boleh berjalan bersamaan.
-func New(libPath, modelPath string, workers, intraThreads int) (*Engine, error) {
+// New memuat model pengenal wajah dan detektor wajah. workers membatasi berapa
+// gambar yang boleh diproses bersamaan.
+func New(libPath, modelPath, detectorPath string, workers, intraThreads int) (*Engine, error) {
 	ort.SetSharedLibraryPath(libPath)
 	if !ort.IsInitialized() {
 		if err := ort.InitializeEnvironment(); err != nil {
@@ -77,10 +81,22 @@ func New(libPath, modelPath string, workers, intraThreads int) (*Engine, error) 
 		session.Destroy()
 		return nil, err
 	}
+	detector, err := newDetectorSession(detectorPath, intraThreads)
+	if err != nil {
+		session.Destroy()
+		return nil, fmt.Errorf("muat detektor wajah %s: %w", detectorPath, err)
+	}
+	detSum, _, err := fileSHA256(detectorPath)
+	if err != nil {
+		session.Destroy()
+		detector.Destroy()
+		return nil, err
+	}
 	e := &Engine{
-		session: session,
-		sem:     make(chan struct{}, workers),
-		dim:     int(out.Dimensions[1]),
+		session:  session,
+		detector: detector,
+		sem:      make(chan struct{}, workers),
+		dim:      int(out.Dimensions[1]),
 		info: Info{
 			Path:         modelPath,
 			SHA256:       sum,
@@ -93,12 +109,18 @@ func New(libPath, modelPath string, workers, intraThreads int) (*Engine, error) 
 			ORTVersion:   ort.GetVersion(),
 			Workers:      workers,
 			IntraThreads: intraThreads,
+			DetectorPath: detectorPath,
+			DetectorSHA:  detSum,
 		},
 	}
 	return e, nil
 }
 
 func newSession(modelPath, input, output string, intraThreads int) (*ort.DynamicAdvancedSession, error) {
+	return newSessionNames(modelPath, []string{input}, []string{output}, intraThreads)
+}
+
+func newSessionNames(modelPath string, inputs, outputs []string, intraThreads int) (*ort.DynamicAdvancedSession, error) {
 	opts, err := ort.NewSessionOptions()
 	if err != nil {
 		return nil, err
@@ -110,7 +132,7 @@ func newSession(modelPath, input, output string, intraThreads int) (*ort.Dynamic
 	if err := opts.SetInterOpNumThreads(1); err != nil {
 		return nil, err
 	}
-	session, err := ort.NewDynamicAdvancedSession(modelPath, []string{input}, []string{output}, opts)
+	session, err := ort.NewDynamicAdvancedSession(modelPath, inputs, outputs, opts)
 	if err != nil {
 		return nil, fmt.Errorf("buat sesi onnxruntime: %w", err)
 	}
@@ -136,11 +158,16 @@ func (e *Engine) Reconfigure(workers, intraThreads int) error {
 		intraThreads = 1
 	}
 	info := e.Info()
-	var next *ort.DynamicAdvancedSession
+	var next, nextDet *ort.DynamicAdvancedSession
 	if intraThreads != info.IntraThreads {
 		var err error
 		next, err = newSession(info.Path, info.InputName, info.OutputName, intraThreads)
 		if err != nil {
+			return err
+		}
+		nextDet, err = newDetectorSession(info.DetectorPath, intraThreads)
+		if err != nil {
+			next.Destroy()
 			return err
 		}
 	}
@@ -148,9 +175,9 @@ func (e *Engine) Reconfigure(workers, intraThreads int) error {
 		return nil
 	}
 	e.mu.Lock()
-	old := e.session
+	old, oldDet := e.session, e.detector
 	if next != nil {
-		e.session = next
+		e.session, e.detector = next, nextDet
 		e.info.IntraThreads = intraThreads
 	}
 	if workers != e.info.Workers {
@@ -160,6 +187,7 @@ func (e *Engine) Reconfigure(workers, intraThreads int) error {
 	e.mu.Unlock()
 	if next != nil {
 		old.Destroy()
+		oldDet.Destroy()
 	}
 	return nil
 }
@@ -170,16 +198,29 @@ func (e *Engine) Embed(ctx context.Context, pixels []float32) ([]float32, error)
 	if len(pixels) != channels*InputSize*InputSize {
 		return nil, errors.New("ukuran tensor input salah")
 	}
+	release, err := e.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return e.run(pixels)
+}
+
+// acquire memegang read lock dan satu slot inferensi.
+func (e *Engine) acquire(ctx context.Context) (func(), error) {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
 	sem := e.sem
 	select {
 	case sem <- struct{}{}:
+		return func() { <-sem; e.mu.RUnlock() }, nil
 	case <-ctx.Done():
+		e.mu.RUnlock()
 		return nil, ctx.Err()
 	}
-	defer func() { <-sem }()
+}
 
+// run menjalankan model pengenal wajah; pemanggil harus memegang slot dari acquire.
+func (e *Engine) run(pixels []float32) ([]float32, error) {
 	input, err := ort.NewTensor(ort.NewShape(1, channels, InputSize, InputSize), pixels)
 	if err != nil {
 		return nil, err
@@ -198,6 +239,7 @@ func (e *Engine) Embed(ctx context.Context, pixels []float32) ([]float32, error)
 
 func (e *Engine) Close() {
 	e.session.Destroy()
+	e.detector.Destroy()
 	_ = ort.DestroyEnvironment()
 }
 

@@ -82,6 +82,8 @@ const errorText: Record<string, string> = {
   rate_limited: "Rate limit",
   quota_exceeded: "Kuota habis",
   bad_image: "Gambar tidak valid",
+  no_face: "Wajah tidak ditemukan",
+  inconsistent_photos: "Foto pendaftaran tidak konsisten",
   bad_request: "Request tidak valid",
   inference_failed: "Inferensi gagal",
   internal_error: "Error server",
@@ -126,6 +128,9 @@ const errorText: Record<string, string> = {
           </SelectItem>
           <SelectItem value="compare">
             compare
+          </SelectItem>
+          <SelectItem value="enroll">
+            enroll
           </SelectItem>
           <SelectItem value="usage">
             usage

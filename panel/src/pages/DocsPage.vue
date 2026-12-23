@@ -33,17 +33,36 @@ const compareJson = `curl -X POST ${base}/v1/compare \\
 
 const usageCurl = `curl ${base}/v1/usage -H "X-API-Key: bf_xxx"`
 
+const enrollCurl = `curl -X POST ${base}/v1/enroll \\
+  -H "X-API-Key: bf_xxx" \\
+  -F images=@foto1.jpg \\
+  -F images=@foto2.jpg \\
+  -F images=@foto3.jpg`
+
+const enrollResponse = `{
+  "embedding": [0.0213, -0.0378, ...],
+  "dim": 128,
+  "images": 3,
+  "consistency": [0.81, 0.78, 0.84],
+  "warnings": [],
+  "faces": [{ "detected": true, "aligned": true, "faces_found": 1, "box": [212, 140, 380, 470], "score": 0.93 }, ...],
+  "latency_ms": 96
+}`
+
 const embedResponse = `{
   "embedding": [0.0123, -0.0456, ...],
   "dim": 128,
-  "latency_ms": 14
+  "face": { "detected": true, "aligned": true, "faces_found": 1, "box": [212, 140, 380, 470], "score": 0.93 },
+  "latency_ms": 32
 }`
 
 const compareResponse = computed(() => `{
   "similarity": 0.71,
   "match": true,
   "threshold": ${threshold.value},
-  "latency_ms": 25
+  "face_a": { "detected": true, "aligned": true, "faces_found": 1, ... },
+  "face_b": { "detected": true, "aligned": true, "faces_found": 1, ... },
+  "latency_ms": 58
 }`)
 
 const errorResponse = `{
@@ -55,6 +74,8 @@ const errors = [
   ["401", "missing_api_key / invalid_api_key", "Header API key kosong atau key tidak dikenal"],
   ["403", "key_disabled / key_expired", "Key dinonaktifkan admin atau sudah lewat masa berlaku"],
   ["422", "bad_image", "Gambar tidak bisa dibaca (dukung JPEG, PNG, WebP)"],
+  ["422", "no_face", "Tidak ada wajah yang terdeteksi di foto"],
+  ["422", "inconsistent_photos", "Di /v1/enroll, ada foto yang tidak mirip dengan foto lain"],
   ["429", "rate_limited", "Melewati batas per menit; lihat header Retry-After"],
   ["429", "quota_exceeded", "Kuota bulan ini habis; reset otomatis tiap tanggal 1"],
 ]
@@ -72,10 +93,10 @@ const errors = [
 
   <Alert>
     <InfoIcon />
-    <AlertTitle>Kirim wajah yang sudah dipotong</AlertTitle>
+    <AlertTitle>Foto biasa bisa langsung dikirim</AlertTitle>
     <AlertDescription>
-      Model belum punya deteksi wajah. Kirim foto yang sudah dipotong dan diluruskan ke wajah saja; gambar diubah ke 112×112 RGB.
-      Ukuran maksimal {{ maxMB }} MB per gambar.
+      API mencari wajah di foto, meluruskannya ke posisi standar, lalu menghitung embedding. Kalau ada beberapa wajah, yang dipakai wajah terbesar.
+      Foto yang tidak berisi wajah ditolak dengan kode <code>no_face</code>. Ukuran maksimal {{ maxMB }} MB per gambar.
     </AlertDescription>
   </Alert>
 
@@ -94,7 +115,7 @@ const errors = [
           <code class="text-foreground">X-Quota-Limit</code> dan <code class="text-foreground">X-Quota-Remaining</code>.
         </p>
         <p>
-          Kuota hanya terpotong untuk request /v1/embed dan /v1/compare yang berhasil. Request yang gagal tidak dihitung.
+          Kuota hanya terpotong untuk request /v1/embed, /v1/compare, dan /v1/enroll yang berhasil (1 unit per request). Request yang gagal tidak dihitung.
         </p>
         <p>
           Kemiripan adalah dot product dua embedding (rentang -1 sampai 1). Nilai <code class="text-foreground">match</code> memakai ambang {{ threshold }},
@@ -146,6 +167,9 @@ const errors = [
           <TabsTrigger value="compare">
             /v1/compare
           </TabsTrigger>
+          <TabsTrigger value="enroll">
+            /v1/enroll
+          </TabsTrigger>
           <TabsTrigger value="usage">
             /v1/usage
           </TabsTrigger>
@@ -164,6 +188,15 @@ const errors = [
           <Snippet title="Request (multipart)" :code="compareCurl" />
           <Snippet title="Request (JSON, embedding tersimpan)" :code="compareJson" />
           <Snippet title="Respons" :code="compareResponse" />
+        </TabsContent>
+        <TabsContent value="enroll" class="flex flex-col gap-3 pt-2">
+          <p class="text-muted-foreground text-sm">
+            Mendaftarkan satu orang dengan 1 sampai 5 foto (disarankan 3 sampai 5, sudut dan cahaya sedikit berbeda). Hasilnya satu embedding rata-rata;
+            simpan di aplikasi dan kirim sebagai <code>embedding_a</code> ke /v1/compare saat absen. Kalau ada foto yang tidak mirip dengan foto lain, pendaftaran ditolak dengan kode <code>inconsistent_photos</code> dan nomor fotonya ada di <code>outliers</code>.
+            Lewat JSON, kirim <code>{"images": ["&lt;base64&gt;", ...]}</code>.
+          </p>
+          <Snippet title="Request (multipart)" :code="enrollCurl" />
+          <Snippet title="Respons" :code="enrollResponse" />
         </TabsContent>
         <TabsContent value="usage" class="flex flex-col gap-3 pt-2">
           <p class="text-muted-foreground text-sm">

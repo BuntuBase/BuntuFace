@@ -48,7 +48,7 @@ const rejected = computed(() => {
   return s ? s.rate_limited + s.quota_blocked : 0
 })
 const rangeLabel = computed(() => `${days.value} hari terakhir`)
-const endpointLabel: Record<string, string> = { embed: "POST /v1/embed", compare: "POST /v1/compare", usage: "GET /v1/usage" }
+const endpointLabel: Record<string, string> = { embed: "POST /v1/embed", compare: "POST /v1/compare", enroll: "POST /v1/enroll", usage: "GET /v1/usage" }
 </script>
 
 <template>
