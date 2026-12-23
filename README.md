@@ -4,6 +4,7 @@ Face recognition ringan untuk absensi. Target: berjalan di perangkat dengan RAM 
 
 - **Training** (folder `training/`): Python dan PyTorch, dijalankan di GPU. Model dilatih dari nol.
 - **Aplikasi di perangkat**: Rust, menjalankan model hasil ekspor ONNX. **Belum dibuat.**
+- **API dan panel admin** (folder `api/`, `panel/`, `models/`): Go + onnxruntime, panel Vue 3 + shadcn-vue, jalan dengan Docker Compose. Lihat [API dan panel admin](#api-dan-panel-admin).
 
 Model: MobileFaceNet (sekitar 1 juta parameter) dengan loss ArcFace. Deteksi wajah belum ada.
 
@@ -52,3 +53,97 @@ Input `image` berukuran `[1, 3, 112, 112]`, wajah yang sudah dipotong dan diluru
 ```sh
 cd training && pip install -r requirements.txt pytest && pytest
 ```
+
+## API dan panel admin
+
+Layanan HTTP untuk menjalankan model dari aplikasi lain (misalnya aplikasi absensi), dengan API key, rate limiter, kuota bulanan, log request, dan panel admin.
+
+```
+docker compose
+├── panel  nginx: panel admin (Vue 3 + shadcn-vue) dan proxy /v1, /api ke service api   → http://localhost:8080
+├── api    Go + onnxruntime 1.31: inferensi, API key, rate limit, kuota, API admin
+└── db     PostgreSQL 17: admin, API key, pemakaian kuota, log request
+```
+
+### Menjalankan
+
+```sh
+cp .env.example .env
+# isi minimal: POSTGRES_PASSWORD, JWT_SECRET (openssl rand -hex 32), ADMIN_PASSWORD
+docker compose up -d --build
+```
+
+Buka http://localhost:8080 dan masuk dengan `ADMIN_EMAIL` / `ADMIN_PASSWORD`. Admin pertama hanya dibuat kalau tabel admin masih kosong. Kalau `ADMIN_PASSWORD` dikosongkan, password acak dicetak sekali di log:
+
+```sh
+docker compose logs api | grep "admin pertama"
+```
+
+Model dibaca dari `models/buntuface.onnx` (di-mount read-only ke container). Untuk mengganti model, timpa file itu lalu `docker compose restart api`. Model harus punya input `[1, 3, 112, 112]` dan output `[1, D]`; server menolak start kalau bentuknya lain.
+
+### Endpoint publik
+
+Semua endpoint `/v1` butuh API key di header `X-API-Key` (atau `Authorization: Bearer`). Key dibuat di panel dan hanya ditampilkan sekali; server hanya menyimpan hash SHA-256-nya.
+
+| Endpoint | Isi | Kuota |
+|---|---|---|
+| `POST /v1/embed` | `image` (multipart) atau JSON `{"image": "<base64>"}` → `embedding` 128 angka | 1 unit |
+| `POST /v1/compare` | `image_a`, `image_b` (multipart), atau JSON dengan `image_*` / `embedding_*` → `similarity`, `match` | 1 unit |
+| `GET /v1/usage` | Sisa kuota key sendiri | gratis |
+
+```sh
+curl -X POST http://localhost:8080/v1/embed -H "X-API-Key: bf_xxx" -F image=@wajah.jpg
+curl -X POST http://localhost:8080/v1/compare -H "X-API-Key: bf_xxx" -F image_a=@daftar.jpg -F image_b=@absen.jpg
+```
+
+Gambar harus wajah yang **sudah dipotong dan diluruskan** (model belum punya deteksi wajah). Gambar JPEG/PNG/WebP diubah ke 112×112 RGB dengan normalisasi yang sama seperti training. Embedding dari API sudah dicek sama dengan onnxruntime Python (selisih sekitar 1e-8).
+
+Error selalu berbentuk `{"error": {"code": "...", "message": "..."}}`: `401 missing_api_key/invalid_api_key`, `403 key_disabled/key_expired`, `422 bad_image`, `429 rate_limited` (dengan `Retry-After`), `429 quota_exceeded`. Contoh lengkap ada di menu **Dokumentasi API** di panel.
+
+### Rate limit dan kuota
+
+- **Rate limit** per key, token bucket: N request per menit dengan burst N. Header `X-RateLimit-Limit` dan `X-RateLimit-Remaining`. Disimpan di memori proses API, jadi kalau API dijalankan lebih dari satu replika, batas efektifnya dikali jumlah replika.
+- **Kuota** per key per bulan kalender (zona waktu `APP_TIMEZONE`), disimpan di PostgreSQL dan dipotong secara atomik. Hanya request yang berhasil yang dihitung; request yang gagal dikembalikan kuotanya. Header `X-Quota-Limit` dan `X-Quota-Remaining`.
+- Nilai 0 berarti tanpa batas. Nilai awal key baru diatur lewat `DEFAULT_RATE_LIMIT_PER_MINUTE` dan `DEFAULT_MONTHLY_QUOTA`.
+- Login admin dibatasi `LOGIN_RATE_LIMIT_PER_MINUTE` per IP.
+
+### Panel admin
+
+Hanya untuk admin (tidak ada akun pengguna biasa). Isinya:
+
+- **Dashboard**: total request, tingkat berhasil, latensi rata-rata dan p95, grafik request per hari, key paling aktif dengan pemakaian kuota, statistik per endpoint.
+- **API Keys**: buat, ubah rate limit/kuota/masa berlaku, nonaktifkan, rotasi, reset pemakaian bulan ini, hapus.
+- **Log Request**: semua panggilan `/v1` termasuk yang ditolak, dengan filter key, endpoint, dan status. Log lebih tua dari `LOG_RETENTION_DAYS` dihapus otomatis.
+- **Pengaturan**: ganti password, tambah/hapus admin lain, info model dan server.
+
+Semua komponen shadcn-vue (style new-york-v4, 68 komponen) ada di `panel/src/components/ui`. Komponen disalin dari [repo shadcn-vue](https://github.com/unovue/shadcn-vue) (commit `834601f`), dengan import `@/registry/new-york-v4/ui` diganti ke `@/components/ui` dan satu perbaikan tipe di `sonner/Sonner.vue`. Komponen baru bisa ditambah dengan `npx shadcn-vue@latest add <nama>` dari folder `panel/`.
+
+### Konfigurasi
+
+Semua variabel ada di `.env.example` beserta penjelasannya. Yang perlu diperhatikan:
+
+| Variabel | Default | Catatan |
+|---|---|---|
+| `JWT_SECRET` | acak per start | Isi supaya sesi admin tidak hilang saat restart |
+| `MATCH_THRESHOLD` | `0.5` | Ambang `match` di `/v1/compare`. **Belum dikalibrasi** pada wajah asli; kalibrasi dulu sebelum dipakai untuk absensi |
+| `INFERENCE_WORKERS` | `2` | Inferensi yang boleh berjalan bersamaan |
+| `INTRA_OP_THREADS` | `1` | Thread onnxruntime per inferensi |
+| `APP_TIMEZONE` | `Asia/Jakarta` | Untuk grafik dan pergantian kuota bulanan |
+
+Port database dan API tidak dibuka ke host; semuanya lewat nginx di port `PANEL_PORT`. Pasang HTTPS di reverse proxy depan (misalnya Caddy atau Traefik) sebelum dibuka ke internet.
+
+### Pengembangan
+
+```sh
+# API (butuh Go 1.26, PostgreSQL, dan libonnxruntime 1.31)
+cd api
+DATABASE_URL=postgres://... MODEL_PATH=../models/buntuface.onnx ORT_LIB_PATH=/path/libonnxruntime.so go run ./cmd/server
+go test ./...
+
+# Panel (proxy /api dan /v1 ke localhost:8000)
+cd panel
+npm install
+npm run dev
+```
+
+Versi onnxruntime di `api/Dockerfile` (`ORT_VERSION`) harus cocok dengan versi header C di `github.com/yalue/onnxruntime_go`. Kalau library Go itu dinaikkan, naikkan `ORT_VERSION` juga.

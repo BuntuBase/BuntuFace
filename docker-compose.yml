@@ -1,0 +1,58 @@
+name: buntuface
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: buntuface
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-buntuface}
+      POSTGRES_DB: buntuface
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buntuface -d buntuface"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./api
+    image: buntuface-api:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://buntuface:${POSTGRES_PASSWORD:-buntuface}@db:5432/buntuface?sslmode=disable
+      MODEL_PATH: /models/buntuface.onnx
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@buntuface.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
+      INFERENCE_WORKERS: ${INFERENCE_WORKERS:-2}
+      INTRA_OP_THREADS: ${INTRA_OP_THREADS:-1}
+      MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.5}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+      DEFAULT_RATE_LIMIT_PER_MINUTE: ${DEFAULT_RATE_LIMIT_PER_MINUTE:-60}
+      DEFAULT_MONTHLY_QUOTA: ${DEFAULT_MONTHLY_QUOTA:-10000}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # API hanya bisa dicapai lewat nginx di service panel, jadi X-Real-IP bisa dipercaya.
+      TRUST_PROXY: "true"
+    volumes:
+      - ./models:/models:ro
+
+  panel:
+    build: ./panel
+    image: buntuface-panel:latest
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${PANEL_PORT:-8080}:80"
+
+volumes:
+  pgdata:

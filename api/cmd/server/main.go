@@ -1,0 +1,166 @@
+// Command server menjalankan API BuntuFace.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+	_ "time/tzdata"
+
+	"github.com/BuntuBase/BuntuFace/api/internal/config"
+	"github.com/BuntuBase/BuntuFace/api/internal/inference"
+	"github.com/BuntuBase/BuntuFace/api/internal/server"
+	"github.com/BuntuBase/BuntuFace/api/internal/store"
+)
+
+var version = "dev"
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	if err := run(); err != nil {
+		slog.Error("server berhenti", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, cfg.DatabaseURL, 60*time.Second)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	if err := seedAdmin(ctx, cfg, st); err != nil {
+		return err
+	}
+
+	engine, err := inference.New(cfg.ORTLibPath, cfg.ModelPath, cfg.InferenceWorkers, cfg.IntraOpThreads)
+	if err != nil {
+		return err
+	}
+	defer engine.Close()
+	info := engine.Info()
+	slog.Info("model dimuat", "path", info.Path, "sha256", info.SHA256, "onnxruntime", info.ORTVersion, "dim", info.EmbeddingDim)
+
+	logs := server.NewLogWriter(st)
+	go pruneLogs(ctx, st, cfg.LogRetentionDays)
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           server.New(cfg, st, engine, logs, version).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("API berjalan", "addr", cfg.Addr, "version", version)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+	}
+	slog.Info("mematikan server")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err = srv.Shutdown(shutdownCtx)
+	logs.Close()
+	return err
+}
+
+// healthcheck dipakai HEALTHCHECK Docker karena image runtime tidak punya curl/wget.
+func healthcheck() int {
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		addr = ":8000"
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
+// seedAdmin membuat admin pertama kalau tabel admin masih kosong.
+func seedAdmin(ctx context.Context, cfg *config.Config, st *store.Store) error {
+	n, err := st.CountAdmins(ctx)
+	if err != nil || n > 0 {
+		return err
+	}
+	password := cfg.AdminPassword
+	generated := password == ""
+	if generated {
+		buf := make([]byte, 12)
+		_, _ = rand.Read(buf)
+		password = base64.RawURLEncoding.EncodeToString(buf)
+	}
+	hash, err := server.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	if _, err := st.CreateAdmin(ctx, cfg.AdminEmail, "Admin", hash); err != nil {
+		return err
+	}
+	if generated {
+		slog.Warn("admin pertama dibuat dengan password acak; segera ganti di panel",
+			"email", cfg.AdminEmail, "password", password)
+	} else {
+		slog.Info("admin pertama dibuat dari ADMIN_EMAIL/ADMIN_PASSWORD", "email", cfg.AdminEmail)
+	}
+	return nil
+}
+
+func pruneLogs(ctx context.Context, st *store.Store, days int) {
+	if days <= 0 {
+		return
+	}
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		n, err := st.PruneLogs(ctx, time.Now().AddDate(0, 0, -days))
+		if err != nil && ctx.Err() == nil {
+			slog.Error("hapus log lama", "err", err)
+		} else if n > 0 {
+			slog.Info("log lama dihapus", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

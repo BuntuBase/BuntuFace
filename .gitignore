@@ -3,3 +3,6 @@ runs/
 *.lmdb
 *.pt
 *.onnx
+!models/buntuface.onnx
+.env
+node_modules/
