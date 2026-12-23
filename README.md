@@ -69,7 +69,7 @@ docker compose
 
 ```sh
 cp .env.example .env
-# isi minimal: POSTGRES_PASSWORD, JWT_SECRET (openssl rand -hex 32), ADMIN_PASSWORD
+# isi minimal: POSTGRES_PASSWORD dan ADMIN_PASSWORD
 docker compose up -d --build
 ```
 
@@ -83,18 +83,17 @@ Model `models/buntuface.onnx` ikut dimasukkan ke image API saat build. Di `docke
 
 ### Deploy di Dokploy
 
-Pakai `docker-compose.dokploy.yml`. Bedanya dengan `docker-compose.yml`: tidak ada port yang dibuka ke host (domain diatur Traefik milik Dokploy), nama service diberi awalan `buntuface-` supaya tidak bentrok dengan aplikasi lain di `dokploy-network`, model diambil dari image (bukan volume repo), dan `POSTGRES_PASSWORD` serta `JWT_SECRET` wajib diisi.
+Pakai `docker-compose.dokploy.yml`. Bedanya dengan `docker-compose.yml`: tidak ada port yang dibuka ke host (domain diatur Traefik milik Dokploy), nama service diberi awalan `buntuface-` supaya tidak bentrok dengan aplikasi lain di `dokploy-network`, model diambil dari image (bukan volume repo), dan `POSTGRES_PASSWORD` wajib diisi.
 
 1. Buat service baru bertipe **Docker Compose**, sumber dari repo GitHub ini, branch `main`.
 2. Isi **Compose Path** dengan `./docker-compose.dokploy.yml`.
 3. Di tab **Environment**, isi minimal:
    ```
    POSTGRES_PASSWORD=<password database>
-   JWT_SECRET=<hasil openssl rand -hex 32>
    ADMIN_EMAIL=admin@domainmu.com
    ADMIN_PASSWORD=<password admin pertama>
    ```
-   Variabel lain sama dengan `.env.example` dan boleh dikosongkan.
+   `JWT_SECRET` boleh dikosongkan. Pengaturan lain diubah dari panel setelah deploy.
 4. Di tab **Domains**, tambah domain dengan service `buntuface-panel` dan container port `80`. Nyalakan HTTPS kalau domain sudah mengarah ke server. Panel dan API (`/v1`) ada di domain yang sama.
 5. Klik **Deploy**. Build pertama agak lama karena mengunduh onnxruntime dan dependensi npm.
 
@@ -124,9 +123,9 @@ Error selalu berbentuk `{"error": {"code": "...", "message": "..."}}`: `401 miss
 ### Rate limit dan kuota
 
 - **Rate limit** per key, token bucket: N request per menit dengan burst N. Header `X-RateLimit-Limit` dan `X-RateLimit-Remaining`. Disimpan di memori proses API, jadi kalau API dijalankan lebih dari satu replika, batas efektifnya dikali jumlah replika.
-- **Kuota** per key per bulan kalender (zona waktu `APP_TIMEZONE`), disimpan di PostgreSQL dan dipotong secara atomik. Hanya request yang berhasil yang dihitung; request yang gagal dikembalikan kuotanya. Header `X-Quota-Limit` dan `X-Quota-Remaining`.
-- Nilai 0 berarti tanpa batas. Nilai awal key baru diatur lewat `DEFAULT_RATE_LIMIT_PER_MINUTE` dan `DEFAULT_MONTHLY_QUOTA`.
-- Login admin dibatasi `LOGIN_RATE_LIMIT_PER_MINUTE` per IP.
+- **Kuota** per key per bulan kalender (zona waktu dari pengaturan panel), disimpan di PostgreSQL dan dipotong secara atomik. Hanya request yang berhasil yang dihitung; request yang gagal dikembalikan kuotanya. Header `X-Quota-Limit` dan `X-Quota-Remaining`.
+- Nilai 0 berarti tanpa batas. Nilai awal untuk key baru diatur di panel.
+- Percobaan login admin dibatasi per IP (bawaan 10 per menit, bisa diubah di panel).
 
 ### Panel admin
 
@@ -134,22 +133,36 @@ Hanya untuk admin (tidak ada akun pengguna biasa). Isinya:
 
 - **Dashboard**: total request, tingkat berhasil, latensi rata-rata dan p95, grafik request per hari, key paling aktif dengan pemakaian kuota, statistik per endpoint.
 - **API Keys**: buat, ubah rate limit/kuota/masa berlaku, nonaktifkan, rotasi, reset pemakaian bulan ini, hapus.
-- **Log Request**: semua panggilan `/v1` termasuk yang ditolak, dengan filter key, endpoint, dan status. Log lebih tua dari `LOG_RETENTION_DAYS` dihapus otomatis.
-- **Pengaturan**: ganti password, tambah/hapus admin lain, info model dan server.
+- **Log Request**: semua panggilan `/v1` termasuk yang ditolak, dengan filter key, endpoint, dan status. Log yang lebih tua dari masa simpan (bawaan 90 hari) dihapus otomatis.
+- **Pengaturan**: konfigurasi API (lihat di bawah), ganti password, tambah/hapus admin lain, info model dan server.
 
 Semua komponen shadcn-vue (style new-york-v4, 68 komponen) ada di `panel/src/components/ui`. Komponen disalin dari [repo shadcn-vue](https://github.com/unovue/shadcn-vue) (commit `834601f`), dengan import `@/registry/new-york-v4/ui` diganti ke `@/components/ui` dan satu perbaikan tipe di `sonner/Sonner.vue`. Komponen baru bisa ditambah dengan `npx shadcn-vue@latest add <nama>` dari folder `panel/`.
 
 ### Konfigurasi
 
-Semua variabel ada di `.env.example` beserta penjelasannya. Yang perlu diperhatikan:
+Hampir semua pengaturan diubah dari panel, di **Pengaturan > Konfigurasi**. Perubahan disimpan di database dan langsung berlaku tanpa restart:
 
-| Variabel | Default | Catatan |
+| Pengaturan | Bawaan | Catatan |
 |---|---|---|
-| `JWT_SECRET` | acak per start | Isi supaya sesi admin tidak hilang saat restart |
-| `MATCH_THRESHOLD` | `0.5` | Ambang `match` di `/v1/compare`. **Belum dikalibrasi** pada wajah asli; kalibrasi dulu sebelum dipakai untuk absensi |
-| `INFERENCE_WORKERS` | `2` | Inferensi yang boleh berjalan bersamaan |
-| `INTRA_OP_THREADS` | `1` | Thread onnxruntime per inferensi |
-| `APP_TIMEZONE` | `Asia/Jakarta` | Untuk grafik dan pergantian kuota bulanan |
+| Ambang kecocokan | `0.5` | Batas `match` di `/v1/compare`. **Belum dikalibrasi** pada wajah asli; uji dengan foto orang yang sama dan orang berbeda, lalu pilih nilai di antara kedua skor |
+| Rate limit dan kuota awal | `60`/menit, `10000`/bulan | Hanya untuk key yang baru dibuat |
+| Ukuran gambar maksimal | `5` MB | Per gambar, maksimal 20 MB |
+| Batas percobaan login | `10`/menit | Per IP |
+| Origin CORS | kosong | Origin yang boleh memanggil `/v1` dari browser |
+| Inferensi bersamaan, thread per inferensi | `2`, `1` | Mengubah thread memuat ulang model tanpa memutus request yang sedang jalan |
+| Zona waktu | `Asia/Jakarta` | Untuk grafik dan pergantian kuota bulanan |
+| Simpan log request | `90` hari | `0` = tidak pernah dihapus |
+
+Nilai yang belum pernah diubah di panel memakai nilai bawaan di atas. Kalau environment variable lama (`MATCH_THRESHOLD`, `DEFAULT_RATE_LIMIT_PER_MINUTE`, `APP_TIMEZONE`, dan seterusnya) masih diisi, nilainya dipakai sebagai nilai awal, tapi nilai dari panel selalu menang. Tombol reset di samping setiap pengaturan mengembalikannya ke nilai awal.
+
+Yang tetap di environment, karena dibutuhkan sebelum API bisa membaca database:
+
+| Variabel | Wajib | Kenapa di env |
+|---|---|---|
+| `POSTGRES_PASSWORD` | Ya | Password untuk menyambung ke database, tempat pengaturan lain disimpan |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Tidak | Hanya untuk membuat admin pertama. Setelah itu admin dikelola dari panel |
+| `JWT_SECRET` | Tidak | Kalau kosong, server membuat secret sendiri dan menyimpannya di database. Isi hanya kalau ingin mengaturnya sendiri |
+| `PANEL_PORT` | Tidak | Port host untuk `docker-compose.yml`; tidak dipakai di Dokploy |
 
 Port database dan API tidak dibuka ke host; semuanya lewat nginx di port `PANEL_PORT`. Pasang HTTPS di reverse proxy depan (misalnya Caddy atau Traefik) sebelum dibuka ke internet.
 

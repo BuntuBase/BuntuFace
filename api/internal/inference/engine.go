@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
 )
@@ -33,6 +34,9 @@ type Info struct {
 }
 
 type Engine struct {
+	// mu dipegang (read) selama inferensi; Reconfigure memegang write lock
+	// saat mengganti sesi atau jumlah slot.
+	mu      sync.RWMutex
 	session *ort.DynamicAdvancedSession
 	sem     chan struct{}
 	dim     int
@@ -63,20 +67,9 @@ func New(libPath, modelPath string, workers, intraThreads int) (*Engine, error) 
 		return nil, fmt.Errorf("output %q berbentuk %v, diharapkan [1 D]", out.Name, out.Dimensions)
 	}
 
-	opts, err := ort.NewSessionOptions()
+	session, err := newSession(modelPath, in.Name, out.Name, intraThreads)
 	if err != nil {
 		return nil, err
-	}
-	defer opts.Destroy()
-	if err := opts.SetIntraOpNumThreads(intraThreads); err != nil {
-		return nil, err
-	}
-	if err := opts.SetInterOpNumThreads(1); err != nil {
-		return nil, err
-	}
-	session, err := ort.NewDynamicAdvancedSession(modelPath, []string{in.Name}, []string{out.Name}, opts)
-	if err != nil {
-		return nil, fmt.Errorf("buat sesi onnxruntime: %w", err)
 	}
 
 	sum, size, err := fileSHA256(modelPath)
@@ -105,8 +98,71 @@ func New(libPath, modelPath string, workers, intraThreads int) (*Engine, error) 
 	return e, nil
 }
 
-func (e *Engine) Info() Info { return e.info }
-func (e *Engine) Dim() int   { return e.dim }
+func newSession(modelPath, input, output string, intraThreads int) (*ort.DynamicAdvancedSession, error) {
+	opts, err := ort.NewSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	defer opts.Destroy()
+	if err := opts.SetIntraOpNumThreads(intraThreads); err != nil {
+		return nil, err
+	}
+	if err := opts.SetInterOpNumThreads(1); err != nil {
+		return nil, err
+	}
+	session, err := ort.NewDynamicAdvancedSession(modelPath, []string{input}, []string{output}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("buat sesi onnxruntime: %w", err)
+	}
+	return session, nil
+}
+
+func (e *Engine) Info() Info {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.info
+}
+
+func (e *Engine) Dim() int { return e.dim }
+
+// Reconfigure mengubah jumlah inferensi bersamaan dan thread per inferensi tanpa restart.
+// Kalau jumlah thread berubah, sesi baru dibuat dulu lalu ditukar setelah inferensi
+// yang sedang berjalan selesai.
+func (e *Engine) Reconfigure(workers, intraThreads int) error {
+	if workers < 1 {
+		workers = 1
+	}
+	if intraThreads < 1 {
+		intraThreads = 1
+	}
+	info := e.Info()
+	var next *ort.DynamicAdvancedSession
+	if intraThreads != info.IntraThreads {
+		var err error
+		next, err = newSession(info.Path, info.InputName, info.OutputName, intraThreads)
+		if err != nil {
+			return err
+		}
+	}
+	if next == nil && workers == info.Workers {
+		return nil
+	}
+	e.mu.Lock()
+	old := e.session
+	if next != nil {
+		e.session = next
+		e.info.IntraThreads = intraThreads
+	}
+	if workers != e.info.Workers {
+		e.sem = make(chan struct{}, workers)
+		e.info.Workers = workers
+	}
+	e.mu.Unlock()
+	if next != nil {
+		old.Destroy()
+	}
+	return nil
+}
 
 // Embed menerima tensor CHW [3*112*112] yang sudah dinormalisasi dan
 // mengembalikan embedding (sudah dinormalisasi L2 oleh model).
@@ -114,12 +170,15 @@ func (e *Engine) Embed(ctx context.Context, pixels []float32) ([]float32, error)
 	if len(pixels) != channels*InputSize*InputSize {
 		return nil, errors.New("ukuran tensor input salah")
 	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	sem := e.sem
 	select {
-	case e.sem <- struct{}{}:
+	case sem <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	defer func() { <-e.sem }()
+	defer func() { <-sem }()
 
 	input, err := ort.NewTensor(ort.NewShape(1, channels, InputSize, InputSize), pixels)
 	if err != nil {

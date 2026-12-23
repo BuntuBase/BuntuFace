@@ -3,7 +3,8 @@
 # - Tidak ada port yang dibuka ke host. Domain diatur di tab Domains Dokploy:
 #   service "buntuface-panel", container port 80. Dokploy menambahkan label Traefik
 #   dan dokploy-network ke service itu sendiri.
-# - Variabel diisi di tab Environment Dokploy (disimpan sebagai .env di samping file ini).
+# - Hanya POSTGRES_PASSWORD yang wajib diisi di tab Environment Dokploy. Pengaturan
+#   lain diubah dari panel (Pengaturan > Konfigurasi) dan langsung berlaku.
 # - Nama service diberi awalan buntuface- supaya tidak bentrok dengan aplikasi lain
 #   di dokploy-network.
 # - Model sudah dimasukkan ke image API saat build, jadi tidak butuh volume dari repo.
@@ -36,19 +37,12 @@ services:
       - "8000"
     environment:
       DATABASE_URL: postgres://buntuface:${POSTGRES_PASSWORD}@buntuface-db:5432/buntuface?sslmode=disable
-      JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET (minimal 32 karakter) di Environment Dokploy}
+      # Opsional: kalau kosong, server membuat secret sendiri dan menyimpannya di database.
+      JWT_SECRET: ${JWT_SECRET:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@buntuface.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
-      INFERENCE_WORKERS: ${INFERENCE_WORKERS:-2}
-      INTRA_OP_THREADS: ${INTRA_OP_THREADS:-1}
-      MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.5}
-      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
-      DEFAULT_RATE_LIMIT_PER_MINUTE: ${DEFAULT_RATE_LIMIT_PER_MINUTE:-60}
-      DEFAULT_MONTHLY_QUOTA: ${DEFAULT_MONTHLY_QUOTA:-10000}
-      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
-      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # Pengaturan lain (ambang match, rate limit, kuota awal, zona waktu, dsb.)
+      # diatur dari panel: Pengaturan > Konfigurasi.
       # API hanya dicapai lewat nginx (service panel), yang meneruskan IP asli dari Traefik.
       TRUST_PROXY: "true"
 

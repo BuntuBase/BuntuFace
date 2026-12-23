@@ -48,4 +48,19 @@ CREATE TABLE request_logs (
 CREATE INDEX request_logs_created_at_idx ON request_logs (created_at DESC);
 CREATE INDEX request_logs_key_created_idx ON request_logs (api_key_id, created_at DESC);
 `,
+	`
+CREATE TABLE settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_by BIGINT REFERENCES admins(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Rahasia yang dibuat server sendiri (misalnya secret JWT), tidak tampil di panel.
+CREATE TABLE app_secrets (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+`,
 }

@@ -122,3 +122,21 @@ export interface SystemInfo {
   logs_dropped: number
   model: ModelInfo
 }
+
+export interface SettingField {
+  key: string
+  env: string
+  group: string
+  label: string
+  description: string
+  kind: "float" | "int" | "timezone" | "list"
+  min: number
+  max: number
+  step?: number
+  unit?: string
+  value: string
+  default: string
+  default_source: "env" | "builtin"
+  overridden: boolean
+  updated_at?: string
+}

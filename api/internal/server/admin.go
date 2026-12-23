@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/BuntuBase/BuntuFace/api/internal/settings"
 	"github.com/BuntuBase/BuntuFace/api/internal/store"
 )
 
@@ -66,7 +67,7 @@ func (s *Server) withAdmin(h http.HandlerFunc) http.Handler {
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("buntuface-dummy"), bcrypt.DefaultCost)
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	rl := s.ipLimit.Allow("login:"+s.clientIP(r), s.cfg.LoginPerMinute)
+	rl := s.ipLimit.Allow("login:"+s.clientIP(r), s.rt().LoginPerMinute)
 	if !rl.Allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(rl.RetryAfter.Seconds()))))
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "terlalu banyak percobaan login, coba lagi sebentar")
@@ -157,7 +158,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if days < 1 || days > 365 {
 		days = 30
 	}
-	st, err := s.store.Stats(r.Context(), days, s.cfg.Location, time.Now())
+	st, err := s.store.Stats(r.Context(), days, s.rt().Location, time.Now())
 	if err != nil {
 		slog.Error("stats", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "gagal memuat statistik")
@@ -172,12 +173,12 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"go_version":                    runtime.Version(),
 		"started_at":                    s.startedAt,
 		"uptime_seconds":                int64(time.Since(s.startedAt).Seconds()),
-		"timezone":                      s.cfg.Location.String(),
-		"match_threshold":               s.cfg.MatchThreshold,
-		"max_upload_mb":                 s.cfg.MaxUploadBytes >> 20,
-		"default_rate_limit_per_minute": s.cfg.DefaultRateLimit,
-		"default_monthly_quota":         s.cfg.DefaultMonthlyQuota,
-		"log_retention_days":            s.cfg.LogRetentionDays,
+		"timezone":                      s.rt().Location.String(),
+		"match_threshold":               s.rt().MatchThreshold,
+		"max_upload_mb":                 s.rt().MaxUploadMB,
+		"default_rate_limit_per_minute": s.rt().DefaultRateLimit,
+		"default_monthly_quota":         s.rt().DefaultMonthlyQuota,
+		"log_retention_days":            s.rt().LogRetentionDays,
 		"logs_dropped":                  s.logs.Dropped(),
 		"model":                         s.engine.Info(),
 	})
@@ -206,7 +207,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 // ---- API keys ----
 
-func (s *Server) period() time.Time { return store.Period(time.Now(), s.cfg.Location) }
+func (s *Server) period() time.Time { return store.Period(time.Now(), s.rt().Location) }
 
 func pathID(r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -289,7 +290,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", msg)
 		return
 	}
-	ki := store.KeyInput{Name: *in.Name, RateLimitPerMinute: s.cfg.DefaultRateLimit, MonthlyQuota: s.cfg.DefaultMonthlyQuota, ExpiresAt: in.ExpiresAt}
+	ki := store.KeyInput{Name: *in.Name, RateLimitPerMinute: s.rt().DefaultRateLimit, MonthlyQuota: s.rt().DefaultMonthlyQuota, ExpiresAt: in.ExpiresAt}
 	if in.RateLimitPerMinute != nil {
 		ki.RateLimitPerMinute = *in.RateLimitPerMinute
 	}
@@ -442,4 +443,67 @@ func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- Pengaturan ----
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	updated, err := s.store.SettingsUpdatedAt(r.Context())
+	if err != nil {
+		slog.Error("settings", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "gagal memuat pengaturan")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fields": s.settings.Fields(updated)})
+}
+
+func (s *Server) settingsResult(w http.ResponseWriter, r *http.Request, err error) {
+	var ve *settings.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		writeError(w, http.StatusBadRequest, "invalid_setting", ve.Msg)
+	case err != nil:
+		slog.Error("simpan pengaturan", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "gagal menyimpan pengaturan")
+	default:
+		s.handleGetSettings(w, r)
+	}
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Values map[string]any `json:"values"`
+	}
+	if err := decodeJSON(w, r, &in, 1<<16); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	values := make(map[string]string, len(in.Values))
+	for k, v := range in.Values {
+		switch t := v.(type) {
+		case string:
+			values[k] = t
+		case float64:
+			values[k] = strconv.FormatFloat(t, 'f', -1, 64)
+		case nil:
+			values[k] = ""
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_setting", "nilai "+k+" harus angka atau teks")
+			return
+		}
+	}
+	admin := adminFrom(r.Context())
+	err := s.settings.Update(r.Context(), values, admin.ID)
+	if err == nil {
+		slog.Info("pengaturan diubah", "admin", admin.Email, "keys", len(values))
+	}
+	s.settingsResult(w, r, err)
+}
+
+func (s *Server) handleResetSetting(w http.ResponseWriter, r *http.Request) {
+	err := s.settings.Reset(r.Context(), r.PathValue("key"))
+	if err == nil {
+		slog.Info("pengaturan dikembalikan ke default", "admin", adminFrom(r.Context()).Email, "key", r.PathValue("key"))
+	}
+	s.settingsResult(w, r, err)
 }

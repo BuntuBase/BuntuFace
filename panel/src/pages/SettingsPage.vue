@@ -4,6 +4,7 @@ import { LoaderCircleIcon, PlusIcon, Trash2Icon } from "@lucide/vue"
 import { onMounted, ref } from "vue"
 import { toast } from "vue-sonner"
 import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
+import ConfigForm from "@/components/settings/ConfigForm.vue"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -107,12 +108,15 @@ onMounted(async () => {
       Pengaturan
     </h2>
     <p class="text-muted-foreground text-sm">
-      Akun, admin lain, dan informasi server.
+      Konfigurasi API, akun, admin lain, dan informasi server.
     </p>
   </div>
 
-  <Tabs default-value="account" class="gap-4">
+  <Tabs default-value="config" class="gap-4">
     <TabsList>
+      <TabsTrigger value="config">
+        Konfigurasi
+      </TabsTrigger>
       <TabsTrigger value="account">
         Akun
       </TabsTrigger>
@@ -123,6 +127,10 @@ onMounted(async () => {
         Sistem
       </TabsTrigger>
     </TabsList>
+
+    <TabsContent value="config">
+      <ConfigForm />
+    </TabsContent>
 
     <TabsContent value="account">
       <Card class="max-w-xl">

@@ -76,7 +76,7 @@ func (s *Server) withAPIKey(endpoint string, charge bool, h publicHandler) http.
 			return
 		}
 		ctx := r.Context()
-		period := store.Period(start, s.cfg.Location)
+		period := store.Period(start, s.rt().Location)
 		key, err := s.store.KeyByHash(ctx, hashKey(plain), period)
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(rec, http.StatusUnauthorized, "invalid_api_key", "API key tidak dikenal")
@@ -142,7 +142,8 @@ func (s *Server) withAPIKey(endpoint string, charge bool, h publicHandler) http.
 
 // readImages membaca gambar dari multipart/form-data atau JSON base64.
 func (s *Server) readImages(w http.ResponseWriter, r *http.Request, fields ...string) (map[string][]byte, map[string][]float32, error) {
-	limit := s.cfg.MaxUploadBytes*int64(len(fields)) + 1<<20
+	rt := s.rt()
+	limit := rt.MaxUploadBytes()*int64(len(fields)) + 1<<20
 	images := map[string][]byte{}
 	embeddings := map[string][]float32{}
 
@@ -150,7 +151,7 @@ func (s *Server) readImages(w http.ResponseWriter, r *http.Request, fields ...st
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := r.ParseMultipartForm(limit); err != nil {
-			return nil, nil, fmt.Errorf("form tidak valid atau terlalu besar (maks %d MB per gambar)", s.cfg.MaxUploadBytes>>20)
+			return nil, nil, fmt.Errorf("form tidak valid atau terlalu besar (maks %d MB per gambar)", rt.MaxUploadMB)
 		}
 		defer r.MultipartForm.RemoveAll()
 		for _, f := range fields {
@@ -158,8 +159,8 @@ func (s *Server) readImages(w http.ResponseWriter, r *http.Request, fields ...st
 			if fh == nil {
 				return nil, nil, fmt.Errorf("field file %q wajib diisi", f)
 			}
-			if fh.Size > s.cfg.MaxUploadBytes {
-				return nil, nil, fmt.Errorf("gambar %q melebihi %d MB", f, s.cfg.MaxUploadBytes>>20)
+			if fh.Size > rt.MaxUploadBytes() {
+				return nil, nil, fmt.Errorf("gambar %q melebihi %d MB", f, rt.MaxUploadMB)
 			}
 			file, err := fh.Open()
 			if err != nil {
@@ -192,8 +193,8 @@ func (s *Server) readImages(w http.ResponseWriter, r *http.Request, fields ...st
 			if err != nil {
 				return nil, nil, fmt.Errorf("field %q bukan base64 yang valid", f)
 			}
-			if int64(len(data)) > s.cfg.MaxUploadBytes {
-				return nil, nil, fmt.Errorf("gambar %q melebihi %d MB", f, s.cfg.MaxUploadBytes>>20)
+			if int64(len(data)) > rt.MaxUploadBytes() {
+				return nil, nil, fmt.Errorf("gambar %q melebihi %d MB", f, rt.MaxUploadMB)
 			}
 			images[f] = data
 			continue
@@ -310,10 +311,11 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request, key *stor
 		vecs[f] = v
 	}
 	sim := inference.Similarity(vecs["image_a"], vecs["image_b"])
+	threshold := s.rt().MatchThreshold
 	writeJSON(w, http.StatusOK, map[string]any{
 		"similarity": sim,
-		"match":      sim >= s.cfg.MatchThreshold,
-		"threshold":  s.cfg.MatchThreshold,
+		"match":      sim >= threshold,
+		"threshold":  threshold,
 		"latency_ms": time.Since(start).Milliseconds(),
 	})
 }
@@ -330,7 +332,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request, key *store.
 		"monthly_quota":         key.MonthlyQuota,
 		"used_this_period":      key.UsedThisPeriod,
 		"remaining":             remaining,
-		"period":                store.Period(time.Now(), s.cfg.Location).Format("2006-01"),
+		"period":                store.Period(time.Now(), s.rt().Location).Format("2006-01"),
 		"expires_at":            key.ExpiresAt,
 	})
 }

@@ -14,11 +14,13 @@ import (
 	"github.com/BuntuBase/BuntuFace/api/internal/config"
 	"github.com/BuntuBase/BuntuFace/api/internal/inference"
 	"github.com/BuntuBase/BuntuFace/api/internal/ratelimit"
+	"github.com/BuntuBase/BuntuFace/api/internal/settings"
 	"github.com/BuntuBase/BuntuFace/api/internal/store"
 )
 
 type Server struct {
 	cfg       *config.Config
+	settings  *settings.Manager
 	store     *store.Store
 	engine    *inference.Engine
 	keyLimit  *ratelimit.Limiter
@@ -28,9 +30,10 @@ type Server struct {
 	version   string
 }
 
-func New(cfg *config.Config, st *store.Store, engine *inference.Engine, logs *LogWriter, version string) *Server {
+func New(cfg *config.Config, sm *settings.Manager, st *store.Store, engine *inference.Engine, logs *LogWriter, version string) *Server {
 	return &Server{
 		cfg:       cfg,
+		settings:  sm,
 		store:     st,
 		engine:    engine,
 		keyLimit:  ratelimit.New(),
@@ -40,6 +43,9 @@ func New(cfg *config.Config, st *store.Store, engine *inference.Engine, logs *Lo
 		version:   version,
 	}
 }
+
+// rt mengembalikan pengaturan yang sedang berlaku (bisa berubah dari panel).
+func (s *Server) rt() *settings.Values { return s.settings.Get() }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -77,6 +83,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/admin/keys/{id}/rotate", s.withAdmin(s.handleRotateKey))
 	mux.Handle("POST /api/admin/keys/{id}/reset-usage", s.withAdmin(s.handleResetUsage))
 
+	mux.Handle("GET /api/admin/settings", s.withAdmin(s.handleGetSettings))
+	mux.Handle("PATCH /api/admin/settings", s.withAdmin(s.handleUpdateSettings))
+	mux.Handle("DELETE /api/admin/settings/{key}", s.withAdmin(s.handleResetSetting))
+
 	mux.Handle("GET /api/admin/admins", s.withAdmin(s.handleListAdmins))
 	mux.Handle("POST /api/admin/admins", s.withAdmin(s.handleCreateAdmin))
 	mux.Handle("DELETE /api/admin/admins/{id}", s.withAdmin(s.handleDeleteAdmin))
@@ -103,8 +113,9 @@ func (s *Server) clientIP(r *http.Request) string {
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
+		allowed := s.rt().CORSOrigins
 		if origin != "" && strings.HasPrefix(r.URL.Path, "/v1/") &&
-			(slices.Contains(s.cfg.CORSOrigins, "*") || slices.Contains(s.cfg.CORSOrigins, origin)) {
+			(slices.Contains(allowed, "*") || slices.Contains(allowed, origin)) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")

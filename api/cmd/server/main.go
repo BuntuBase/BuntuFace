@@ -18,6 +18,7 @@ import (
 	"github.com/BuntuBase/BuntuFace/api/internal/config"
 	"github.com/BuntuBase/BuntuFace/api/internal/inference"
 	"github.com/BuntuBase/BuntuFace/api/internal/server"
+	"github.com/BuntuBase/BuntuFace/api/internal/settings"
 	"github.com/BuntuBase/BuntuFace/api/internal/store"
 )
 
@@ -53,21 +54,49 @@ func run() error {
 	if err := seedAdmin(ctx, cfg, st); err != nil {
 		return err
 	}
+	if len(cfg.JWTSecret) == 0 {
+		secret, err := st.Secret(ctx, "jwt_secret", func() string {
+			buf := make([]byte, 32)
+			_, _ = rand.Read(buf)
+			return base64.RawURLEncoding.EncodeToString(buf)
+		})
+		if err != nil {
+			return err
+		}
+		cfg.JWTSecret = []byte(secret)
+	}
 
-	engine, err := inference.New(cfg.ORTLibPath, cfg.ModelPath, cfg.InferenceWorkers, cfg.IntraOpThreads)
+	// Pengaturan dari panel; env hanya dipakai sebagai nilai awal.
+	sm, err := settings.NewManager(ctx, st, os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	rt := sm.Get()
+
+	engine, err := inference.New(cfg.ORTLibPath, cfg.ModelPath, rt.InferenceWorkers, rt.IntraOpThreads)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
 	info := engine.Info()
 	slog.Info("model dimuat", "path", info.Path, "sha256", info.SHA256, "onnxruntime", info.ORTVersion, "dim", info.EmbeddingDim)
+	sm.OnChange(func(old, next *settings.Values) {
+		if old.InferenceWorkers == next.InferenceWorkers && old.IntraOpThreads == next.IntraOpThreads {
+			return
+		}
+		if err := engine.Reconfigure(next.InferenceWorkers, next.IntraOpThreads); err != nil {
+			slog.Error("ubah konfigurasi inferensi", "err", err)
+			return
+		}
+		slog.Info("konfigurasi inferensi diubah", "workers", next.InferenceWorkers, "intra_op_threads", next.IntraOpThreads)
+	})
 
 	logs := server.NewLogWriter(st)
-	go pruneLogs(ctx, st, cfg.LogRetentionDays)
+	go pruneLogs(ctx, st, sm)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           server.New(cfg, st, engine, logs, version).Handler(),
+		Handler:           server.New(cfg, sm, st, engine, logs, version).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -144,18 +173,19 @@ func seedAdmin(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	return nil
 }
 
-func pruneLogs(ctx context.Context, st *store.Store, days int) {
-	if days <= 0 {
-		return
-	}
-	ticker := time.NewTicker(6 * time.Hour)
+// pruneLogs menghapus log lama secara berkala. Masa simpan dibaca ulang setiap
+// putaran supaya perubahan dari panel langsung berlaku.
+func pruneLogs(ctx context.Context, st *store.Store, sm *settings.Manager) {
+	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		n, err := st.PruneLogs(ctx, time.Now().AddDate(0, 0, -days))
-		if err != nil && ctx.Err() == nil {
-			slog.Error("hapus log lama", "err", err)
-		} else if n > 0 {
-			slog.Info("log lama dihapus", "count", n)
+		if days := sm.Get().LogRetentionDays; days > 0 {
+			n, err := st.PruneLogs(ctx, time.Now().AddDate(0, 0, -days))
+			if err != nil && ctx.Err() == nil {
+				slog.Error("hapus log lama", "err", err)
+			} else if n > 0 {
+				slog.Info("log lama dihapus", "count", n)
+			}
 		}
 		select {
 		case <-ctx.Done():
