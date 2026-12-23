@@ -12,7 +12,7 @@ Saat ini baru ada **training model pengenalan**: MobileFaceNet (sekitar 1 juta p
 | CPU, backend LibTorch | Training jalan dengan data buatan |
 | GPU, backend LibTorch | **Belum dicoba** |
 | GPU, backend CUDA murni Rust (`--features cuda`) | Gagal build dengan LLVM 18; butuh LLVM yang lebih baru, belum dicoba |
-| Membaca file HSFace10K asli | **Belum dicoba**, baru diuji dengan LMDB buatan |
+| Membaca file HSFace10K asli (468.603 foto, 1,7 GB) | Terbaca; 1 epoch pendek dengan 10 identitas jalan di CPU |
 
 ## Lisensi data
 

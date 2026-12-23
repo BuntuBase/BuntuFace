@@ -46,8 +46,8 @@ fn open_lmdb(path: &Path) -> Result<(Env, Database<Bytes, Bytes>)> {
     Ok((env, db))
 }
 
-/// Record HSFace/insightface umumnya msgpack `(gambar, label)`. Format ini belum
-/// dicek terhadap file asli, jadi pencarian gambar dan label dibuat longgar.
+/// Record HSFace adalah msgpack `[jpeg, label]` (dicek pada hsface10k.lmdb).
+/// Pencarian gambar dan label dibuat longgar supaya LMDB sejenis juga terbaca.
 fn parse_record(bytes: &[u8]) -> Result<(Vec<u8>, i64)> {
     fn walk(value: &rmpv::Value, image: &mut Option<Vec<u8>>, label: &mut Option<i64>) {
         use rmpv::Value;
