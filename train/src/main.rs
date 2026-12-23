@@ -32,19 +32,13 @@ struct Cli {
 enum DeviceKind {
     #[cfg(feature = "cpu")]
     Cpu,
-    #[cfg(feature = "libtorch")]
-    Libtorch,
-    #[cfg(feature = "libtorch")]
-    LibtorchCuda,
     #[cfg(feature = "cuda")]
     Cuda,
 }
 
 #[cfg(feature = "cpu")]
 const DEFAULT_DEVICE: &str = "cpu";
-#[cfg(all(not(feature = "cpu"), feature = "libtorch"))]
-const DEFAULT_DEVICE: &str = "libtorch-cuda";
-#[cfg(all(not(feature = "cpu"), not(feature = "libtorch")))]
+#[cfg(not(feature = "cpu"))]
 const DEFAULT_DEVICE: &str = "cuda";
 
 impl DeviceKind {
@@ -52,10 +46,6 @@ impl DeviceKind {
         match self {
             #[cfg(feature = "cpu")]
             Self::Cpu => Device::flex(),
-            #[cfg(feature = "libtorch")]
-            Self::Libtorch => Device::libtorch(),
-            #[cfg(feature = "libtorch")]
-            Self::LibtorchCuda => Device::libtorch_cuda(0),
             #[cfg(feature = "cuda")]
             Self::Cuda => Device::cuda(0),
         }

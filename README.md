@@ -8,10 +8,8 @@ Saat ini baru ada **training model pengenalan**: MobileFaceNet (sekitar 1 juta p
 
 | Jalur | Status |
 |---|---|
-| CPU, backend `flex` | Training, resume, dan evaluasi jalan dengan data buatan |
-| CPU, backend LibTorch | Training jalan dengan data buatan |
-| GPU, backend LibTorch | **Belum dicoba** |
-| GPU, backend CUDA murni Rust (`--features cuda`) | Gagal build dengan LLVM 18; butuh LLVM yang lebih baru, belum dicoba |
+| CPU, backend `flex` | Training, resume, dan evaluasi jalan |
+| GPU, backend CUDA (`--features cuda`) | Build berhasil, **belum dijalankan di GPU** |
 | Membaca file HSFace10K asli (468.603 foto, 1,7 GB) | Terbaca; 1 epoch pendek dengan 10 identitas jalan di CPU |
 
 ## Lisensi data
@@ -29,39 +27,28 @@ cargo run --release -p buntuface-train -- train --data faces/ --holdout 4 --batc
 
 ## Training di GPU gratis (Kaggle)
 
-Belum dicoba di Kaggle. Pilih accelerator **GPU T4** dan nyalakan Internet, lalu jalankan di notebook:
+Pilih accelerator **GPU T4** dan nyalakan Internet.
 
-```sh
-%%bash
-curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-pip install -q torch==2.9.0 huggingface_hub
+```python
+!curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+import os
+os.environ["PATH"] = "/root/.cargo/bin:" + os.environ["PATH"]
+os.environ["CARGO_TARGET_DIR"] = "/kaggle/temp/target"
+!git clone -b claude/project-thread-vqe0vt https://github.com/BuntuBase/BuntuFace.git /kaggle/temp/BuntuFace
+!cd /kaggle/temp/BuntuFace && cargo build --locked --release --no-default-features --features cuda -p buntuface-train
 ```
 
 ```python
-import os, glob, site
-libs = [p for s in site.getsitepackages() for p in glob.glob(s + "/torch/lib") + glob.glob(s + "/nvidia/*/lib")]
-os.environ["LD_LIBRARY_PATH"] = ":".join(libs)
-os.environ["LIBTORCH_USE_PYTORCH"] = "1"
-os.environ["PATH"] += ":/root/.cargo/bin"
+from huggingface_hub import hf_hub_download
+data = hf_hub_download("BooBooWu/Vec2Face", "HSFaces/hsface10k.lmdb", repo_type="dataset", local_dir="/kaggle/temp")
+BIN = "/kaggle/temp/target/release/buntuface-train"
+!{BIN} inspect {data}
+!{BIN} bench --batch 256
+!{BIN} train --data {data} --out /kaggle/working/run1
 ```
 
-```sh
-%%bash
-git clone -b claude/project-thread-vqe0vt https://github.com/BuntuBase/BuntuFace.git
-cd BuntuFace
-cargo build --release --no-default-features --features libtorch -p buntuface-train
-python -c "from huggingface_hub import hf_hub_download as d; d('BooBooWu/Vec2Face', 'HSFaces/hsface10k.lmdb', repo_type='dataset', local_dir='/kaggle/temp')"
+Kalau sesi terputus, simpan `/kaggle/working/run1`, lalu jalankan perintah yang sama dengan `--resume`.
 
-BIN=target/release/buntuface-train
-$BIN inspect /kaggle/temp/HSFaces/hsface10k.lmdb   # pastikan gambar dan label terbaca
-$BIN bench                                          # ukur kecepatan GPU
-$BIN train --data /kaggle/temp/HSFaces/hsface10k.lmdb --out /kaggle/working/run1
-```
-
-Repo privat perlu token untuk `git clone`. Kalau sesi terputus, simpan `/kaggle/working/run1`, lalu jalankan perintah yang sama dengan `--resume`.
+`llvm-sys` sengaja dikunci di 231.0.5 lewat `Cargo.lock`: versi 231.0.6 membuat backend CUDA gagal build. Jangan hilangkan `--locked`.
 
 Akurasi uji yang dicetak tiap epoch dihitung dari 200 identitas sintetis yang tidak dilatih. Angka itu berguna untuk memantau training, **bukan** ukuran akurasi pada wajah asli.
-
-## Catatan
-
-Burn menandai backend LibTorch sebagai *deprecated*. Versi Burn dikunci di 0.22.1 supaya tetap tersedia.
