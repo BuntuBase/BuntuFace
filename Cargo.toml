@@ -1,7 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["model", "train"]
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
