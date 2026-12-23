@@ -1,0 +1,6 @@
+# Konteks build api/Dockerfile adalah root repo; cukup kirim api/ dan model.
+*
+!api/
+!models/buntuface.onnx
+api/**/*_test.go
+api/Dockerfile

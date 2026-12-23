@@ -1,11 +1,20 @@
 # Menyajikan panel admin dan meneruskan /v1 serta /api ke service Go.
+# File ini template: ${API_UPSTREAM} diisi dari environment saat container start.
 server {
     listen 80;
     server_name _;
 
     # Resolver DNS Docker, supaya nginx tetap jalan walau API sedang restart.
     resolver 127.0.0.11 valid=10s ipv6=off;
-    set $api_upstream http://api:8000;
+    set $api_upstream http://${API_UPSTREAM};
+
+    # Kalau ada reverse proxy di depan (Traefik di Dokploy, Caddy, dsb.), ambil IP
+    # klien asli dari X-Forwarded-For yang dikirim proxy di jaringan privat.
+    set_real_ip_from 10.0.0.0/8;
+    set_real_ip_from 172.16.0.0/12;
+    set_real_ip_from 192.168.0.0/16;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
 
     # 2 gambar x MAX_UPLOAD_MB (default 5 MB) + overhead base64.
     client_max_body_size 16m;
@@ -24,7 +33,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
         proxy_read_timeout 60s;
     }
 

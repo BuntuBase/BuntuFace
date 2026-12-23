@@ -17,7 +17,9 @@ services:
       retries: 20
 
   api:
-    build: ./api
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     image: buntuface-api:latest
     restart: unless-stopped
     depends_on:
@@ -42,6 +44,7 @@ services:
       # API hanya bisa dicapai lewat nginx di service panel, jadi X-Real-IP bisa dipercaya.
       TRUST_PROXY: "true"
     volumes:
+      # Model sudah ada di image; mount ini supaya model bisa diganti tanpa build ulang.
       - ./models:/models:ro
 
   panel:

@@ -1,13 +1,15 @@
 # syntax=docker/dockerfile:1
+# Build dari root repo: docker build -f api/Dockerfile .
+# Model di models/buntuface.onnx ikut masuk image, jadi image bisa jalan tanpa volume.
 
 # Versi onnxruntime harus cocok dengan header C di github.com/yalue/onnxruntime_go (lihat go.mod).
 ARG ORT_VERSION=1.31.0
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
-COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./
 RUN go mod download
-COPY . .
+COPY api/ .
 ARG VERSION=dev
 RUN CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/buntuface-api ./cmd/server
 
@@ -28,6 +30,7 @@ RUN useradd --system --uid 10001 --no-create-home buntuface
 COPY --from=ort /ort/lib/libonnxruntime.so* /usr/local/lib/
 RUN ldconfig
 COPY --from=build /out/buntuface-api /usr/local/bin/buntuface-api
+COPY models/buntuface.onnx /models/buntuface.onnx
 ENV ORT_LIB_PATH=/usr/local/lib/libonnxruntime.so \
     MODEL_PATH=/models/buntuface.onnx \
     ADDR=:8000

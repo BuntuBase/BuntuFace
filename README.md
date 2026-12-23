@@ -79,7 +79,28 @@ Buka http://localhost:8080 dan masuk dengan `ADMIN_EMAIL` / `ADMIN_PASSWORD`. Ad
 docker compose logs api | grep "admin pertama"
 ```
 
-Model dibaca dari `models/buntuface.onnx` (di-mount read-only ke container). Untuk mengganti model, timpa file itu lalu `docker compose restart api`. Model harus punya input `[1, 3, 112, 112]` dan output `[1, D]`; server menolak start kalau bentuknya lain.
+Model `models/buntuface.onnx` ikut dimasukkan ke image API saat build. Di `docker-compose.yml` folder `models/` juga di-mount read-only, jadi model bisa diganti dengan menimpa file itu lalu `docker compose restart api` tanpa build ulang. Model harus punya input `[1, 3, 112, 112]` dan output `[1, D]`; server menolak start kalau bentuknya lain.
+
+### Deploy di Dokploy
+
+Pakai `docker-compose.dokploy.yml`. Bedanya dengan `docker-compose.yml`: tidak ada port yang dibuka ke host (domain diatur Traefik milik Dokploy), nama service diberi awalan `buntuface-` supaya tidak bentrok dengan aplikasi lain di `dokploy-network`, model diambil dari image (bukan volume repo), dan `POSTGRES_PASSWORD` serta `JWT_SECRET` wajib diisi.
+
+1. Buat service baru bertipe **Docker Compose**, sumber dari repo GitHub ini, branch `main`.
+2. Isi **Compose Path** dengan `./docker-compose.dokploy.yml`.
+3. Di tab **Environment**, isi minimal:
+   ```
+   POSTGRES_PASSWORD=<password database>
+   JWT_SECRET=<hasil openssl rand -hex 32>
+   ADMIN_EMAIL=admin@domainmu.com
+   ADMIN_PASSWORD=<password admin pertama>
+   ```
+   Variabel lain sama dengan `.env.example` dan boleh dikosongkan.
+4. Di tab **Domains**, tambah domain dengan service `buntuface-panel` dan container port `80`. Nyalakan HTTPS kalau domain sudah mengarah ke server. Panel dan API (`/v1`) ada di domain yang sama.
+5. Klik **Deploy**. Build pertama agak lama karena mengunduh onnxruntime dan dependensi npm.
+
+Data PostgreSQL ada di volume `buntuface-pgdata`, jadi bisa dicadangkan lewat **Volume Backups** Dokploy. IP klien asli dari Traefik diteruskan nginx ke API, sehingga log dan rate limit login memakai IP pengunjung, bukan IP Traefik. Kalau server Dokploy menjalankan beberapa aplikasi, menyalakan **Isolated Deployments** juga aman untuk compose ini.
+
+Untuk mengganti model, commit file baru ke `models/buntuface.onnx` lalu deploy ulang.
 
 ### Endpoint publik
 
@@ -136,6 +157,7 @@ Port database dan API tidak dibuka ke host; semuanya lewat nginx di port `PANEL_
 
 ```sh
 # API (butuh Go 1.26, PostgreSQL, dan libonnxruntime 1.31)
+# Image Docker dibangun dari root repo: docker build -f api/Dockerfile .
 cd api
 DATABASE_URL=postgres://... MODEL_PATH=../models/buntuface.onnx ORT_LIB_PATH=/path/libonnxruntime.so go run ./cmd/server
 go test ./...

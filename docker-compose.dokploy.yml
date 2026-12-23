@@ -1,0 +1,68 @@
+# Compose untuk Dokploy (tipe service: Docker Compose, path: ./docker-compose.dokploy.yml).
+#
+# - Tidak ada port yang dibuka ke host. Domain diatur di tab Domains Dokploy:
+#   service "buntuface-panel", container port 80. Dokploy menambahkan label Traefik
+#   dan dokploy-network ke service itu sendiri.
+# - Variabel diisi di tab Environment Dokploy (disimpan sebagai .env di samping file ini).
+# - Nama service diberi awalan buntuface- supaya tidak bentrok dengan aplikasi lain
+#   di dokploy-network.
+# - Model sudah dimasukkan ke image API saat build, jadi tidak butuh volume dari repo.
+
+services:
+  buntuface-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: buntuface
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di Environment Dokploy}
+      POSTGRES_DB: buntuface
+    volumes:
+      - buntuface-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buntuface -d buntuface"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  buntuface-api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      buntuface-db:
+        condition: service_healthy
+    expose:
+      - "8000"
+    environment:
+      DATABASE_URL: postgres://buntuface:${POSTGRES_PASSWORD}@buntuface-db:5432/buntuface?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET (minimal 32 karakter) di Environment Dokploy}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@buntuface.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
+      INFERENCE_WORKERS: ${INFERENCE_WORKERS:-2}
+      INTRA_OP_THREADS: ${INTRA_OP_THREADS:-1}
+      MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.5}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+      DEFAULT_RATE_LIMIT_PER_MINUTE: ${DEFAULT_RATE_LIMIT_PER_MINUTE:-60}
+      DEFAULT_MONTHLY_QUOTA: ${DEFAULT_MONTHLY_QUOTA:-10000}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # API hanya dicapai lewat nginx (service panel), yang meneruskan IP asli dari Traefik.
+      TRUST_PROXY: "true"
+
+  buntuface-panel:
+    build:
+      context: ./panel
+    restart: unless-stopped
+    depends_on:
+      buntuface-api:
+        condition: service_healthy
+    expose:
+      - "80"
+    environment:
+      API_UPSTREAM: buntuface-api:8000
+
+volumes:
+  buntuface-pgdata:
