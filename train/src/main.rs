@@ -1,4 +1,5 @@
 mod arcface;
+mod bench;
 mod data;
 mod eval;
 
@@ -58,11 +59,16 @@ enum Command {
     Train(TrainArgs),
     /// Cetak beberapa record LMDB untuk memastikan formatnya.
     Inspect { data: PathBuf },
+    /// Ukur kecepatan tiap jenis operasi.
+    Ops {
+        #[arg(long, default_value_t = 256)]
+        batch: usize,
+    },
     /// Ukur kecepatan training dengan data acak.
     Bench {
         #[arg(long, default_value_t = 128)]
         batch: usize,
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 30)]
         steps: usize,
         #[arg(long, default_value_t = 10_000)]
         classes: usize,
@@ -106,7 +112,8 @@ fn main() -> Result<()> {
             batch,
             steps,
             classes,
-        } => bench(cli.device.device(), batch, steps, classes),
+        } => bench::steps(cli.device.device(), batch, steps, classes),
+        Command::Ops { batch } => bench::ops(cli.device.device(), batch),
     }
 }
 
@@ -245,44 +252,5 @@ fn train(args: TrainArgs, device: Device) -> Result<()> {
             None => println!(),
         }
     }
-    Ok(())
-}
-
-fn bench(device: Device, batch: usize, steps: usize, classes: usize) -> Result<()> {
-    let device = device.autodiff();
-    let mut model = MobileFaceNet::new(&device);
-    let mut head = ArcFace::new(classes, EMBEDDING_DIM, &device);
-    let config = optimizer();
-    let (mut model_optim, mut head_optim) = (config.init(), config.init());
-    let mut rng = rand::rng();
-    let pixels: Vec<f32> = (0..batch * 3 * SIZE * SIZE)
-        .map(|_| rng.random_range(-1.0..1.0))
-        .collect();
-    let labels: Vec<i64> = (0..batch)
-        .map(|_| rng.random_range(0..classes) as i64)
-        .collect();
-    let mut clock = Instant::now();
-    // Dua step pertama adalah pemanasan dan tidak dihitung.
-    for step in 0..steps + 2 {
-        if step == 2 {
-            clock = Instant::now();
-        }
-        let images = images_tensor(pixels.clone(), batch, &device);
-        let labels: Tensor<1, Int> =
-            Tensor::from_data(TensorData::new(labels.clone(), [batch]), &device);
-        let loss = head.loss(model.forward(images), labels, 64.0, 0.5);
-        let mut grads = loss.clone().backward();
-        let model_grads = GradientsParams::from_module(&mut grads, &model);
-        let head_grads = GradientsParams::from_module(&mut grads, &head);
-        model = model_optim.step(0.01, model, model_grads);
-        head = head_optim.step(0.01, head, head_grads);
-        // Membaca loss memaksa antrean GPU selesai.
-        let _: f32 = loss.into_scalar();
-    }
-    let speed = (steps * batch) as f64 / clock.elapsed().as_secs_f64();
-    println!(
-        "{speed:.1} foto/dtk; 500.000 foto x 26 epoch = {:.1} jam",
-        13_000_000.0 / speed / 3600.0
-    );
     Ok(())
 }
